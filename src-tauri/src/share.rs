@@ -30,7 +30,8 @@ pub fn ensure(c: &Connection) -> rusqlite::Result<()> {
          CREATE TABLE IF NOT EXISTS flog(seq INTEGER PRIMARY KEY AUTOINCREMENT, t INTEGER, ts TEXT, by TEXT, role TEXT, serial TEXT,
            coll TEXT, id TEXT, label TEXT, f TEXT, old TEXT, new TEXT, kind TEXT, note TEXT, overw INTEGER DEFAULT 0);
          CREATE TABLE IF NOT EXISTS team_hist(ver INTEGER PRIMARY KEY, at INTEGER, body TEXT NOT NULL);
-         CREATE TABLE IF NOT EXISTS seen(serial TEXT PRIMARY KEY, seq INTEGER NOT NULL);",
+         CREATE TABLE IF NOT EXISTS seen(serial TEXT PRIMARY KEY, seq INTEGER NOT NULL);
+         CREATE TABLE IF NOT EXISTS parked(c TEXT PRIMARY KEY, op TEXT NOT NULL);",
     )
 }
 
@@ -46,11 +47,17 @@ pub struct Me {
     pub machine: String,
     pub lic_key: String,
     pub gd_sk: Option<[u8; 32]>,
+    /// Máy nhân viên không có key: khóa công khai của Giám đốc lấy từ thư mục nhóm lúc kết nối.
+    pub dpub: String,
 }
 impl Me {
     pub fn is_gd(&self) -> bool { self.gd_sk.is_some() }
     pub fn director_pub(&self) -> R<ed25519_dalek::VerifyingKey> {
-        match &self.gd_sk { Some(sk) => Ok(SigningKey::from_bytes(sk).verifying_key()), None => license::director_pub(&self.lic_key) }
+        match &self.gd_sk {
+            Some(sk) => Ok(SigningKey::from_bytes(sk).verifying_key()),
+            None if !self.dpub.is_empty() => team::vk(&self.dpub),
+            None => license::director_pub(&self.lic_key),
+        }
     }
 }
 
@@ -119,21 +126,73 @@ pub fn eff_role(c: &Connection, me: &Me) -> String {
     me.role.clone()
 }
 
-/// "" bình thường | "lock" Giám đốc khóa máy | "off" đã bị xóa | "lease" quá hạn chưa đồng bộ | "wait" chờ Giám đốc nhận vào nhóm
+/// "" bình thường | "lock" Giám đốc khóa máy | "off" đã bị xóa | "lease" hết hạn lệnh kích hoạt (không đọc được thư mục nhóm)
+/// | "clock" đồng hồ máy bị chỉnh lùi | "wait" chờ Giám đốc nhận vào nhóm | "nojoin" máy nhân viên chưa kết nối thư mục nhóm
 pub fn lock_state(c: &Connection, me: &Me) -> String {
     if kv(c, "removed").is_some() { return "off".into(); }
-    if me.is_gd() || !joined(c) { return String::new(); }
+    if me.is_gd() { return String::new(); }
+    if !joined(c) { return if me.lic_key.is_empty() { "nojoin".into() } else { String::new() }; }
     let Some(t) = team_now(c) else { return "wait".into() };
     match t.member(&me.serial) {
         None => return "wait".into(),
         Some(m) if m.status == "lock" => return "lock".into(),
         Some(m) if m.status == "off" => return "off".into(),
+        Some(m) if !m.bound() => return "wait".into(),
+        Some(m) if me.lic_key.is_empty() && device(c).map(|d| team::hex(d.0.verifying_key().as_bytes()) != m.ed_pub).unwrap_or(true) => return "wait".into(),
         _ => {}
     }
     if ring(c).is_empty() { return "wait".into(); }
-    let seen: i64 = kv(c, "team_seen_at").and_then(|s| s.parse().ok()).unwrap_or(0);
-    if seen > 0 && now_ms() - seen > t.lease_days.max(1) as i64 * 86_400_000 { return "lease".into(); }
+    // Đồng hồ máy bị chỉnh lùi quá 10 phút so với mốc lớn nhất từng thấy: khóa (chống kéo dài hạn kích hoạt).
+    let now = now_ms();
+    let hi: i64 = kv(c, "max_now").and_then(|s| s.parse().ok()).unwrap_or(0);
+    if now + 600_000 < hi { return "clock".into(); }
+    if now > hi { let _ = db::kv_set(c, "max_now", &now.to_string()); }
+    // Lệnh kích hoạt do máy Giám đốc ký định kỳ.
+    let act = kvj(c, "act");
+    if let Some(until) = act["until"].as_i64() { if now > until { return "lease".into(); } }
+    else {
+        let seen: i64 = kv(c, "team_seen_at").and_then(|s| s.parse().ok()).unwrap_or(0);
+        if seen > 0 && now - seen > t.lease_days.max(1) as i64 * 86_400_000 { return "lease".into(); }
+    }
     String::new()
+}
+
+/* ---------------- lệnh kích hoạt ---------------- */
+
+fn act_path(root: &Path) -> PathBuf { dir_sync(root).join("kichhoat.json") }
+
+/// Máy Giám đốc ký lệnh kích hoạt cho cả nhóm: mỗi ngày một lần (hoặc khi bấm phát lệnh dài hạn).
+/// `days`: số ngày hiệu lực; None = theo hạn của nhóm (mặc định 7 ngày).
+pub fn act_issue(c: &Connection, me: &Me, days: Option<u32>) -> R<Option<i64>> {
+    let Some(gd) = me.gd_sk else { return Ok(None) };
+    let Some(root) = root(c) else { return Ok(None) };
+    let Some(t) = team_now(c) else { return Ok(None) };
+    let now = now_ms();
+    let today = team::today_str();
+    let cur = kvj(c, "act_issued");
+    let want = days.map(|d| d.clamp(1, 30)).unwrap_or(t.lease_days.clamp(1, 30));
+    let until = now + want as i64 * 86_400_000;
+    // Không phát lại trong ngày, trừ khi lệnh mới dài hơn lệnh đang có, hoặc tệp trên Drive bị mất.
+    let same_day = cur["day"].as_str() == Some(today.as_str()) && act_path(&root).exists();
+    if same_day && cur["until"].as_i64().unwrap_or(0) >= until - 86_400_000 && days.is_none() { return Ok(cur["until"].as_i64()); }
+    let until = until.max(if days.is_none() { cur["until"].as_i64().unwrap_or(0) } else { 0 });
+    let seq = cur["seq"].as_i64().unwrap_or(0) + 1;
+    let body = json!({"app": "so-du-an", "director": me.serial, "team_ver": t.ver, "issued": now, "until": until, "seq": seq, "day": today});
+    write_atomic(&act_path(&root), team::sign_doc(&SigningKey::from_bytes(&gd), &body).to_string().as_bytes())?;
+    kvs(c, "act_issued", &body)?;
+    Ok(Some(until))
+}
+
+/// Máy nhân viên đọc lệnh kích hoạt mới nhất (chỉ nhận lệnh có chữ ký Giám đốc, mới hơn lệnh đang có).
+fn read_act(c: &Connection, me: &Me, root: &Path) -> R<()> {
+    let Ok(b) = std::fs::read(act_path(root)) else { return Ok(()) };
+    let Ok(doc) = serde_json::from_slice::<Value>(&b) else { return Ok(()) };
+    let Ok(body) = team::verify_doc(&me.director_pub()?, &doc) else { return Ok(()) };
+    let cur = kvj(c, "act");
+    if body["seq"].as_i64().unwrap_or(0) > cur["seq"].as_i64().unwrap_or(0) || cur.is_null() {
+        kvs(c, "act", &body)?;
+    }
+    Ok(())
 }
 
 /* ---------------- phạm vi bản ghi (dự án, gói thầu) ---------------- */
@@ -149,7 +208,7 @@ pub fn scope_of(c: &Connection, coll: &str, id: &str, d: &Value) -> Scope {
         "goiThau" => Scope { da: s(d, "da"), gt: id.into() },
         "congViec" | "deXuat" | "nghiemThu" | "banGiao" => { let gt = s(d, "gt"); Scope { da: gt_da(&gt), gt } }
         "thanhToan" => { let gt = s(&data_of(c, "nghiemThu", &s(d, "nt")), "gt"); Scope { da: gt_da(&gt), gt } }
-        "hop" | "taiLieu" => { let gt = s(d, "gt"); let da = if s(d, "da").is_empty() { gt_da(&gt) } else { s(d, "da") }; Scope { da, gt } }
+        "hop" | "taiLieu" | "bienBan" | "congVan" => { let gt = s(d, "gt"); let da = if s(d, "da").is_empty() { gt_da(&gt) } else { s(d, "da") }; Scope { da, gt } }
         _ => Scope::default(),
     }
 }
@@ -376,24 +435,65 @@ pub fn gd_connect(c: &mut Connection, me: &Me, root: &Path, company: &str) -> R<
     let mut r = Ring::new();
     r.insert(1, team::rand32());
     set_ring(c, &r)?;
-    let mut t = Team { ver: 1, at: tick(c), director: me.serial.clone(), company: company.into(), members: vec![], rights: Default::default(), lease_days: 7, keyver: 1, wraps: BTreeMap::new(), gd_ring: Value::Null };
+    let mut t = Team { ver: 1, at: tick(c), director: me.serial.clone(), company: company.into(), members: vec![], rights: Default::default(), lease_days: 7, keyver: 1, wraps: BTreeMap::new(), gd_ring: Value::Null, auto_join: false, wipe: None, epoch: 0 };
     team::rewrap(&mut t, &r, &gd);
     sign_team(c, me, root, &t)?;
     // Đưa toàn bộ dữ liệu hiện có lên làm điểm xuất phát.
+    republish_all(c, me, "dữ liệu ban đầu")?;
+    Ok("created".into())
+}
+
+/// Máy Giám đốc gửi lại toàn bộ dữ liệu đang có (lúc lập nhóm, hoặc sau lệnh xóa dữ liệu toàn nhóm).
+pub fn republish_all(c: &mut Connection, me: &Me, note: &str) -> R<usize> {
+    if !me.is_gd() { return Err("Chỉ Giám đốc".into()); }
     let tx = c.transaction().map_err(e)?;
     let ts = tick(&tx);
+    let mut n = 0;
     for rec in db::all_records(&tx).map_err(e)? {
+        if rec.coll == "phieu" { continue; }
         let mut f = rec.data.as_object().cloned().unwrap_or_default();
         f.insert("_del".into(), Value::Bool(rec.deleted));
-        let op = Op { c: uuid::Uuid::new_v4().simple().to_string(), t: ts, s: me.serial.clone(), by: me.name.clone(), r: "GD".into(), coll: rec.coll.clone(), id: rec.id.clone(), f: f.clone(), note: "dữ liệu ban đầu".into() };
+        let op = Op { c: uuid::Uuid::new_v4().simple().to_string(), t: ts, s: me.serial.clone(), by: me.name.clone(), r: "GD".into(), coll: rec.coll.clone(), id: rec.id.clone(), f: f.clone(), note: note.into() };
         for k in f.keys() {
             tx.execute("INSERT INTO fclock(coll,id,f,t,m) VALUES(?1,?2,?3,?4,?5) ON CONFLICT(coll,id,f) DO UPDATE SET t=excluded.t, m=excluded.m", params![rec.coll, rec.id, k, ts, me.serial]).map_err(e)?;
         }
         push_outbox(&tx, &op)?;
+        n += 1;
     }
     tx.commit().map_err(e)?;
     push(c, me)?;
-    Ok("created".into())
+    Ok(n)
+}
+
+/// Máy nhân viên không có key: chọn thư mục nhóm, nhập họ tên đúng như danh sách nhân sự Giám đốc lập.
+/// Trả danh tính máy này (đã cất vào CSDL) để dùng cho các lần sau.
+pub fn staff_join_name(c: &mut Connection, root: &Path, name: &str, machine: &str) -> R<Me> {
+    let nhom = dir_sync(root).join("nhom.json");
+    let doc: Value = std::fs::read(&nhom).ok().and_then(|b| serde_json::from_slice(&b).ok())
+        .ok_or("Chưa thấy thư mục nhóm ở đây. Chọn đúng thư mục SoDuAn_DungChung mà Giám đốc đã chia sẻ, hoặc chờ Google Drive tải xong.")?;
+    let dpub = s(&doc["body"], "director_pub");
+    let director = s(&doc["body"], "director");
+    let dk = team::vk(&dpub)?;
+    team::verify_doc(&dk, &doc).map_err(|_| "Thư mục nhóm bị hỏng hoặc không phải của Sổ Dự Án".to_string())?;
+    let old = kvj(c, "staff");
+    if !old.is_null() && s(&old, "dpub") != dpub { return Err("Máy này đã thuộc nhóm của Giám đốc khác".into()); }
+    // Bảng nhóm mới nhất có chữ ký Giám đốc.
+    let mut best: Option<Team> = None;
+    for x in std::fs::read_dir(dir_team(root)).map_err(|_| "Thư mục nhóm thiếu danh sách nhân sự, chờ Google Drive tải xong rồi thử lại".to_string())?.flatten() {
+        let Ok(b) = std::fs::read(x.path()) else { continue };
+        let Ok(d) = serde_json::from_slice::<Value>(&b) else { continue };
+        let Ok(body) = team::verify_doc(&dk, &d) else { continue };
+        let Ok(t) = serde_json::from_value::<Team>(body) else { continue };
+        if best.as_ref().map(|b| t.ver > b.ver).unwrap_or(true) { best = Some(t); }
+    }
+    let t = best.ok_or("Thư mục nhóm chưa có danh sách nhân sự")?;
+    let m = t.by_name(name).cloned().ok_or_else(|| format!("Tên \"{}\" không có trong danh sách nhân sự của Giám đốc, không đăng nhập được. Nhập đúng họ tên (cả dấu) như Giám đốc đã khai báo.", name.trim()))?;
+    if m.status == "lock" { return Err("Giám đốc đang tạm khóa tài khoản này".into()); }
+    let me = Me { serial: m.serial.clone(), director, role: m.role.clone(), name: m.name.clone(), machine: machine.into(), lic_key: String::new(), gd_sk: None, dpub: dpub.clone() };
+    kvs(c, "staff", &json!({"serial": me.serial, "name": me.name, "director": me.director, "dpub": dpub, "at": now_ms()}))?;
+    c.execute("DELETE FROM kv WHERE key IN ('removed','act','max_now','my_da','wiped','was_bound')", []).map_err(e)?;
+    staff_connect(c, &me, root)?;
+    Ok(me)
 }
 
 /// Máy nhân viên kết nối vào thư mục nhóm. Dữ liệu cũ trên máy được sao lưu rồi xóa,
@@ -402,14 +502,14 @@ pub fn staff_connect(c: &mut Connection, me: &Me, root: &Path) -> R<()> {
     if me.is_gd() { return Err("Máy Giám đốc dùng nút Tạo thư mục nhóm".into()); }
     let info = probe(root, me)?;
     if !info["exists"].as_bool().unwrap_or(false) { return Err("Chưa thấy thư mục nhóm ở đây. Chọn đúng thư mục SoDuAn_DungChung mà Giám đốc đã chia sẻ, hoặc chờ Google Drive tải xong.".into()); }
-    if !info["same_team"].as_bool().unwrap_or(false) { return Err("Thư mục này không phải của Giám đốc đã cấp key cho máy này".into()); }
+    if !info["same_team"].as_bool().unwrap_or(false) { return Err("Thư mục này không phải thư mục nhóm của Giám đốc quản lý máy này".into()); }
     if !info["writable"].as_bool().unwrap_or(false) { return Err("Không ghi được vào thư mục. Giám đốc cần chia sẻ với quyền Người chỉnh sửa.".into()); }
     let (ed, x) = device(c)?;
     let body = json!({"serial": me.serial, "name": me.name, "machine": me.machine, "lic": me.lic_key, "role": me.role,
         "ed_pub": team::hex(ed.verifying_key().as_bytes()), "x_pub": team::hex(PublicKey::from(&x).as_bytes()), "at": now_ms()});
     write_atomic(&dir_may(root, &me.serial).join("hello.json"), team::sign_doc(&ed, &body).to_string().as_bytes())?;
     let tx = c.transaction().map_err(e)?;
-    for t in ["records", "fclock", "outbox", "flog", "seen", "team_hist", "changelog"] { tx.execute(&format!("DELETE FROM {t}"), []).map_err(e)?; }
+    for t in ["records", "fclock", "outbox", "flog", "seen", "team_hist", "changelog", "parked"] { tx.execute(&format!("DELETE FROM {t}"), []).map_err(e)?; }
     tx.execute("DELETE FROM kv WHERE key IN ('ring','team_seen_at','pkseq','follow')", []).map_err(e)?;
     tx.commit().map_err(e)?;
     kvs(c, "share", &json!({"root": root.to_string_lossy(), "at": now_ms()}))?;
@@ -476,7 +576,8 @@ fn max_seq_in(d: &Path) -> i64 {
 /* ---------------- nhận gói về ---------------- */
 
 #[derive(Serialize, Default, Debug)]
-pub struct PullResult { pub ops: usize, pub changed: usize, pub late: usize, pub team_changed: bool, pub accepted: Vec<String>, pub errors: Vec<String>, pub lock: String }
+pub struct PullResult { pub ops: usize, pub changed: usize, pub late: usize, pub team_changed: bool, pub accepted: Vec<String>, pub errors: Vec<String>, pub lock: String,
+    pub wiped: bool, pub hellos: usize, pub dupes: usize }
 
 /// Đọc các phiên bản nhóm mới, cập nhật khóa, trạng thái máy này.
 fn read_teams(c: &Connection, me: &Me, root: &Path, res: &mut PullResult) -> R<()> {
@@ -513,16 +614,50 @@ fn read_teams(c: &Connection, me: &Me, root: &Path, res: &mut PullResult) -> R<(
         team::unwrap(&device(c)?.1, w).ok()
     } else { None };
     if let Some(b) = got { if let Ok(nr) = team::ring_from_json(&b) { for (k, v) in nr { r.insert(k, v); } set_ring(c, &r)?; } }
-    // Bị xóa khỏi nhóm.
-    if !me.is_gd() { if let Some(m) = t.member(&me.serial) { if m.status == "off" { wipe(c)?; res.lock = "off".into(); } } }
+    // Bị xóa khỏi nhóm, hoặc tên này đã được Giám đốc gắn sang máy khác.
+    if !me.is_gd() {
+        if let Some(m) = t.member(&me.serial) {
+            let mine = team::hex(device(c)?.0.verifying_key().as_bytes());
+            if m.ed_pub == mine { db::kv_set(c, "was_bound", "1").map_err(e)?; }
+            let moved = me.lic_key.is_empty() && m.bound() && m.ed_pub != mine && kv(c, "was_bound").is_some();
+            if m.status == "off" || moved { wipe(c)?; res.lock = "off".into(); return Ok(()); }
+            // Dự án được giao thay đổi: giao thêm thì đọc lại toàn bộ gói để lấy dữ liệu dự án mới.
+            let key = json!([m.all_da, m.projects]);
+            let old = kvj(c, "my_da");
+            if old != key {
+                let widened = match (old[0].as_bool(), old[1].as_array()) {
+                    (Some(oa), Some(op)) => (!oa && m.all_da) || m.projects.iter().any(|p| !op.iter().any(|x| x.as_str() == Some(p))),
+                    _ => false,
+                };
+                if widened { c.execute("DELETE FROM seen", []).map_err(e)?; }
+                kvs(c, "my_da", &key)?;
+            }
+        }
+        read_act(c, me, root)?;
+    }
+    Ok(())
+}
+
+/// Xóa dữ liệu theo lệnh xóa toàn nhóm. Gói cũ vẫn đọc tiếp nhưng thay đổi trước mốc xóa (epoch) bị bỏ qua.
+fn wipe_epoch(c: &Connection, root: &Path, w: &team::Wipe) -> R<()> {
+    let dd = kv(c, "data_dir").map(PathBuf::from);
+    for t in ["records", "fclock", "flog", "changelog", "sync_base", "parked"] { let _ = c.execute(&format!("DELETE FROM {t}"), []); }
+    // Thay đổi chưa gửi của máy này cũng bỏ (đã thuộc dữ liệu cũ).
+    let last: i64 = c.query_row("SELECT COALESCE(MAX(seq),0) FROM outbox", [], |r| r.get(0)).unwrap_or(0);
+    db::kv_set(c, "pushed", &last.to_string()).map_err(e)?;
+    let _ = root;
+    if let Some(dd) = dd { let p = dd.join("files"); let _ = std::fs::remove_dir_all(&p); let _ = std::fs::create_dir_all(&p); }
+    for k in ["need_files", "bbSeeded"] { let _ = c.execute("DELETE FROM kv WHERE key=?1", [k]); }
+    db::kv_set(c, "wiped", &w.id).map_err(e)?;
+    let _ = c.execute_batch("VACUUM;");
     Ok(())
 }
 
 /// Xóa sạch dữ liệu trên máy bị Giám đốc xóa khỏi nhóm.
 pub fn wipe(c: &Connection) -> R<()> {
     let dd = kv(c, "data_dir").map(PathBuf::from);
-    for t in ["records", "fclock", "outbox", "flog", "seen", "changelog", "sync_base"] { let _ = c.execute(&format!("DELETE FROM {t}"), []); }
-    c.execute("DELETE FROM kv WHERE key NOT LIKE 'license%'", []).map_err(e)?;
+    for t in ["records", "fclock", "outbox", "flog", "seen", "changelog", "sync_base", "parked"] { let _ = c.execute(&format!("DELETE FROM {t}"), []); }
+    c.execute("DELETE FROM kv WHERE key NOT LIKE 'license%' AND key NOT IN ('staff','dev')", []).map_err(e)?;
     db::kv_set(c, "removed", &now_ms().to_string()).map_err(e)?;
     if let Some(dd) = dd {
         for sub in ["files", "backups"] { let p = dd.join(sub); let _ = std::fs::remove_dir_all(&p); let _ = std::fs::create_dir_all(&p); }
@@ -610,7 +745,17 @@ pub fn pull(c: &mut Connection, me: &Me) -> R<PullResult> {
     if !root.is_dir() { return Err(format!("Không thấy thư mục dùng chung {}", root.display())); }
     read_teams(c, me, &root, &mut res)?;
     if res.lock == "off" { return Ok(res); }
-    if me.is_gd() { res.accepted = accept_hellos(c, me, &root)?; }
+    // Lệnh xóa dữ liệu toàn nhóm đã đến giờ.
+    if let Some(w) = team_now(c).and_then(|t| t.wipe) {
+        if now_ms() >= w.at && kv(c, "wiped").as_deref() != Some(w.id.as_str()) && (!me.is_gd() || w.gd_too) {
+            wipe_epoch(c, &root, &w)?;
+            res.wiped = true;
+        }
+    }
+    let epoch = team_now(c).map(|t| if now_ms() >= t.epoch { t.epoch } else { 0 }).unwrap_or(0);
+    // Giám đốc giữ dữ liệu của mình khi xóa máy nhân viên: thay đổi cũ của Giám đốc vẫn đọc lại được (khi cài lại máy).
+    let gd_keeps = team_now(c).and_then(|t| t.wipe).map(|w| !w.gd_too).unwrap_or(true);
+    if me.is_gd() { let (a, h) = accept_hellos(c, me, &root)?; res.accepted = a; res.hellos = h; }
     let hist = team_hist(c);
     let r = ring(c);
     let Some(latest) = hist.last().cloned() else { return Ok(res) };
@@ -641,6 +786,14 @@ pub fn pull(c: &mut Connection, me: &Me) -> R<PullResult> {
             let tx = c.transaction().map_err(e)?;
             for op in &ops {
                 if op.s != serial { continue; }
+                if op.t < epoch && !(me.is_gd() && gd_keeps && serial == latest.director) { continue; }
+                if !me.is_gd() && serial != me.serial {
+                    match op_visible(&tx, me, op) {
+                        Some(true) => {}
+                        Some(false) => continue,
+                        None => { tx.execute("INSERT OR REPLACE INTO parked(c, op) VALUES(?1, ?2)", params![op.c, serde_json::to_string(op).unwrap()]).map_err(e)?; continue; }
+                    }
+                }
                 observe(&tx, op.t);
                 res.ops += 1;
                 match if serial == me.serial { Admit::Apply } else { admit(&tx, me, &hist, op) } {
@@ -659,6 +812,9 @@ pub fn pull(c: &mut Connection, me: &Me) -> R<PullResult> {
             tx.commit().map_err(e)?;
         }
     }
+    if !me.is_gd() { retry_parked(c, me, &hist, &mut res, &mut need)?; purge_hidden(c, me)?; }
+    res.dupes = count_dupes(&root);
+    let _ = db::kv_set(c, "dupes", &res.dupes.to_string());
     let missing = fetch_files(c, &root, &need);
     kvs(c, "need_files", &json!(missing))?;
     db::kv_set(c, "last_pull", &now_ms().to_string()).map_err(e)?;
@@ -668,10 +824,16 @@ pub fn pull(c: &mut Connection, me: &Me) -> R<PullResult> {
 
 /* ---------------- máy Giám đốc: nhận máy mới, đổi vai trò, khóa, xóa ---------------- */
 
-fn accept_hellos(c: &Connection, me: &Me, root: &Path) -> R<Vec<String>> {
-    let Some(mut t) = team_now(c) else { return Ok(vec![]) };
+/// Máy Giám đốc đọc các yêu cầu vào nhóm.
+/// Máy có key (cách cũ): nhận ngay nếu key hợp lệ. Máy vào bằng họ tên: tên phải khớp danh sách nhân sự,
+/// và chờ Giám đốc xác nhận máy (trừ khi bật tự nhận). Trả (tên đã nhận, số yêu cầu chờ xác nhận).
+fn accept_hellos(c: &Connection, me: &Me, root: &Path) -> R<(Vec<String>, usize)> {
+    let Some(mut t) = team_now(c) else { return Ok((vec![], 0)) };
     let revoked: HashSet<String> = db::all_records(c).map_err(e)?.into_iter().filter(|r| r.coll == "revoked" && !r.deleted).filter_map(|r| r.data["serial"].as_str().map(String::from)).collect();
+    let rejected: HashSet<String> = kvj(c, "hello_no").as_array().map(|a| a.iter().filter_map(|x| x.as_str().map(String::from)).collect()).unwrap_or_default();
     let mut added = vec![];
+    let mut waiting = vec![];
+    let mut rotate = false;
     let dirs: Vec<PathBuf> = std::fs::read_dir(dir_sync(root).join("may")).map(|it| it.flatten().map(|x| x.path()).collect()).unwrap_or_default();
     for d in dirs {
         let Ok(b) = std::fs::read(d.join("hello.json")) else { continue };
@@ -679,47 +841,125 @@ fn accept_hellos(c: &Connection, me: &Me, root: &Path) -> R<Vec<String>> {
         let body = &doc["body"];
         let serial = s(body, "serial");
         if serial.is_empty() || serial == me.serial || revoked.contains(&serial) { continue; }
+        if d.file_name().map(|n| n.to_string_lossy() != serial.as_str()).unwrap_or(true) { continue; }
         let Ok(edk) = team::vk(&s(body, "ed_pub")) else { continue };
         if team::verify_doc(&edk, &doc).is_err() { continue; }
+        let at = body["at"].as_i64().unwrap_or(0);
+        if s(body, "lic").is_empty() {
+            // Vào bằng họ tên.
+            let Some(m) = t.members.iter_mut().find(|m| m.serial == serial) else { continue };
+            if m.status == "off" || team::norm_name(&m.name) != team::norm_name(&s(body, "name")) { continue; }
+            if m.ed_pub == s(body, "ed_pub") || rejected.contains(&s(body, "ed_pub")) || at <= m.joined { continue; }
+            if t.auto_join {
+                if m.bound() { rotate = true; }
+                m.ed_pub = s(body, "ed_pub"); m.x_pub = s(body, "x_pub"); m.machine = s(body, "machine"); m.joined = at;
+                added.push(m.name.clone());
+            } else {
+                waiting.push(json!({"serial": serial, "name": m.name, "machine": s(body, "machine"), "ed_pub": s(body, "ed_pub"), "x_pub": s(body, "x_pub"),
+                    "at": at, "rebind": m.bound(), "oldMachine": m.machine}));
+            }
+            continue;
+        }
         let Ok((info, _)) = license::verify(&s(body, "lic")) else { continue };
         if info.serial != serial || info.director != me.director || info.role == "GD" { continue; }
         if !info.machine.is_empty() && info.machine != s(body, "machine") { continue; }
         match t.members.iter_mut().find(|m| m.serial == serial) {
             Some(m) => {
                 // Máy cài lại (cùng key): nhận khóa thiết bị mới nếu máy chưa bị xóa.
-                if m.status != "off" && (m.ed_pub != s(body, "ed_pub") || m.x_pub != s(body, "x_pub")) && body["at"].as_i64().unwrap_or(0) > m.joined {
-                    m.ed_pub = s(body, "ed_pub"); m.x_pub = s(body, "x_pub"); m.joined = body["at"].as_i64().unwrap_or(0);
+                if m.status != "off" && (m.ed_pub != s(body, "ed_pub") || m.x_pub != s(body, "x_pub")) && at > m.joined {
+                    m.ed_pub = s(body, "ed_pub"); m.x_pub = s(body, "x_pub"); m.joined = at;
                     added.push(m.name.clone());
                 }
             }
             None => {
                 t.members.push(Member { serial: serial.clone(), name: s(body, "name"), machine: s(body, "machine"), role: info.role.to_string(), status: "active".into(),
-                    ed_pub: s(body, "ed_pub"), x_pub: s(body, "x_pub"), eff: 0, joined: body["at"].as_i64().unwrap_or(0) });
+                    ed_pub: s(body, "ed_pub"), x_pub: s(body, "x_pub"), eff: 0, joined: at, all_da: true, ..Default::default() });
                 added.push(s(body, "name"));
             }
         }
     }
+    let n = waiting.len();
+    kvs(c, "hello_wait", &Value::Array(waiting))?;
     if !added.is_empty() {
-        let r = ring(c);
+        let mut r = ring(c);
+        if rotate { t.keyver += 1; r.insert(t.keyver, team::rand32()); set_ring(c, &r)?; }
         t.ver += 1; t.at = tick(c);
         team::rewrap(&mut t, &r, &me.gd_sk.unwrap());
         sign_team(c, me, root, &t)?;
     }
-    Ok(added)
+    Ok((added, n))
 }
 
-#[derive(Deserialize, Debug)]
-pub struct MemberEdit { pub serial: String, pub role: String, pub status: String, #[serde(default)] pub eff_date: String }
+/// Máy Giám đốc xác nhận (hoặc từ chối) một máy xin vào nhóm bằng họ tên.
+/// Nhận máy mới cho một người đã có máy: máy cũ tự xóa dữ liệu, khóa nhóm được thay.
+pub fn gd_confirm(c: &Connection, me: &Me, serial: &str, ed_pub: &str, ok: bool) -> R<String> {
+    let gd = me.gd_sk.ok_or("Chỉ Giám đốc")?;
+    let root = root(c).ok_or("Chưa kết nối thư mục nhóm")?;
+    let w = kvj(c, "hello_wait");
+    let h = w.as_array().and_then(|a| a.iter().find(|x| s(x, "serial") == serial && s(x, "ed_pub") == ed_pub).cloned()).ok_or("Yêu cầu này không còn")?;
+    if !ok {
+        let mut no = kvj(c, "hello_no").as_array().cloned().unwrap_or_default();
+        no.push(json!(ed_pub));
+        kvs(c, "hello_no", &Value::Array(no))?;
+        let rest: Vec<Value> = w.as_array().unwrap().iter().filter(|x| s(x, "ed_pub") != ed_pub).cloned().collect();
+        kvs(c, "hello_wait", &Value::Array(rest))?;
+        return Ok(s(&h, "name"));
+    }
+    let mut t = team_now(c).ok_or("Chưa có nhóm")?;
+    let m = t.members.iter_mut().find(|m| m.serial == serial).ok_or("Không thấy người này trong danh sách nhân sự")?;
+    let rotate = m.bound();
+    m.ed_pub = s(&h, "ed_pub"); m.x_pub = s(&h, "x_pub"); m.machine = s(&h, "machine"); m.joined = h["at"].as_i64().unwrap_or(0);
+    let name = m.name.clone();
+    let mut r = ring(c);
+    if rotate { t.keyver += 1; r.insert(t.keyver, team::rand32()); set_ring(c, &r)?; }
+    t.ver += 1; t.at = tick(c);
+    team::rewrap(&mut t, &r, &gd);
+    sign_team(c, me, &root, &t)?;
+    let rest: Vec<Value> = w.as_array().unwrap().iter().filter(|x| s(x, "serial") != serial).cloned().collect();
+    kvs(c, "hello_wait", &Value::Array(rest))?;
+    Ok(name)
+}
+
+#[derive(Deserialize, Debug, Default)]
+pub struct MemberEdit {
+    /// rỗng = thêm người mới vào danh sách nhân sự
+    #[serde(default)] pub serial: String,
+    pub role: String,
+    pub status: String,
+    #[serde(default)] pub eff_date: String,
+    #[serde(default)] pub name: Option<String>,
+    #[serde(default)] pub all_da: Option<bool>,
+    #[serde(default)] pub projects: Option<Vec<String>>,
+    #[serde(default)] pub gmail: Option<String>,
+}
 
 /// Máy Giám đốc lưu bảng nhóm mới: vai trò, khóa/xóa máy, bảng quyền, hạn phải đồng bộ.
-pub fn gd_save(c: &Connection, me: &Me, edits: &[MemberEdit], rights: Option<team::Rights>, lease_days: Option<u32>) -> R<u64> {
+pub fn gd_save(c: &Connection, me: &Me, edits: &[MemberEdit], rights: Option<team::Rights>, lease_days: Option<u32>, auto_join: Option<bool>) -> R<u64> {
     let gd = me.gd_sk.ok_or("Chỉ Giám đốc")?;
     let root = root(c).ok_or("Chưa kết nối thư mục nhóm")?;
     let mut t = team_now(c).ok_or("Chưa có nhóm")?;
     let now = tick(c);
     let mut rotate = false;
     for ed in edits {
-        let Some(m) = t.members.iter_mut().find(|m| m.serial == ed.serial) else { continue };
+        // Thêm người mới, hoặc sửa họ tên / dự án được giao / Gmail.
+        let serial = if ed.serial.is_empty() {
+            let name = ed.name.clone().unwrap_or_default();
+            if team::norm_name(&name).is_empty() { return Err("Nhập họ tên nhân sự".into()); }
+            if t.by_name(&name).is_some() { return Err(format!("Đã có người tên {name} trong danh sách")); }
+            let id = format!("p{}", &uuid::Uuid::new_v4().simple().to_string()[..10]);
+            t.members.push(Member { serial: id.clone(), name: name.trim().split_whitespace().collect::<Vec<_>>().join(" "), role: "NV".into(), status: "active".into(),
+                eff: now, all_da: true, ..Default::default() });
+            id
+        } else { ed.serial.clone() };
+        if let Some(n) = &ed.name {
+            let clash = t.by_name(n).map(|x| x.serial != serial).unwrap_or(false);
+            if clash { return Err(format!("Đã có người tên {n} trong danh sách")); }
+        }
+        let Some(m) = t.members.iter_mut().find(|m| m.serial == serial) else { continue };
+        if let Some(n) = &ed.name { if !n.trim().is_empty() { m.name = n.trim().split_whitespace().collect::<Vec<_>>().join(" "); } }
+        if let Some(a) = ed.all_da { m.all_da = a; }
+        if let Some(p) = &ed.projects { m.projects = p.clone(); }
+        if let Some(g) = &ed.gmail { m.gmail = g.trim().to_string(); }
         if m.role == ed.role && m.status == ed.status { continue; }
         let eff = if ed.eff_date.is_empty() { now } else {
             chrono::NaiveDate::parse_from_str(&ed.eff_date, "%Y-%m-%d").ok().and_then(|d| d.and_hms_opt(0, 0, 0)).and_then(|d| d.and_local_timezone(chrono::Local).single()).map(|d| d.timestamp_millis()).unwrap_or(now).max(now)
@@ -730,7 +970,8 @@ pub fn gd_save(c: &Connection, me: &Me, edits: &[MemberEdit], rights: Option<tea
         m.eff = eff;
     }
     if let Some(r) = rights { t.rights = r; }
-    if let Some(l) = lease_days { t.lease_days = l.clamp(1, 365); }
+    if let Some(l) = lease_days { t.lease_days = l.clamp(1, 30); }
+    if let Some(a) = auto_join { t.auto_join = a; }
     let mut ring = ring(c);
     if rotate { t.keyver += 1; ring.insert(t.keyver, team::rand32()); set_ring(c, &ring)?; }
     t.ver += 1; t.at = now;
@@ -785,6 +1026,105 @@ pub fn decide(c: &mut Connection, me: &Me, id: &str, picks: &[usize], approve: b
 }
 
 /// Thông tin cho màn hình: trạng thái kết nối, nhóm, quyền của máy này.
+/* ---------------- dự án được giao ---------------- */
+
+fn my_member(c: &Connection, me: &Me) -> Option<Member> { team_now(c).and_then(|t| t.member(&me.serial).cloned()) }
+const SCOPED: &[&str] = &["duAnList", "goiThau", "congViec", "deXuat", "nghiemThu", "banGiao", "thanhToan", "hop", "taiLieu", "bienBan", "congVan"];
+const STRICT: &[&str] = &["goiThau", "congViec", "deXuat", "nghiemThu", "banGiao", "thanhToan"];
+
+/// Thay đổi này thuộc dự án máy này được giao không (máy nhân viên bỏ qua dữ liệu dự án không được giao).
+/// Some(true) nhận, Some(false) bỏ, None chưa biết (bản ghi cha chưa về: để chờ).
+fn op_visible(c: &Connection, me: &Me, op: &Op) -> Option<bool> {
+    if !SCOPED.contains(&op.coll.as_str()) { return Some(true); }
+    let Some(m) = my_member(c, me) else { return Some(true) };
+    if m.all_da { return Some(true); }
+    let mut d = data_of(c, &op.coll, &op.id);
+    if !d.is_object() { d = json!({}); }
+    for (k, v) in &op.f { if k != "_del" { d[k] = v.clone(); } }
+    let sc = scope_of(c, &op.coll, &op.id, &d);
+    if sc.da.is_empty() { return if STRICT.contains(&op.coll.as_str()) { None } else { Some(true) }; }
+    Some(m.sees(&sc.da))
+}
+
+/// Thử lại các thay đổi đang chờ bản ghi cha (máy nhân viên chỉ được giao một số dự án).
+fn retry_parked(c: &Connection, me: &Me, hist: &[Team], res: &mut PullResult, need: &mut HashSet<String>) -> R<()> {
+    loop {
+        let rows: Vec<(String, String)> = c.prepare("SELECT c, op FROM parked").map_err(e)?.query_map([], |r| Ok((r.get(0)?, r.get(1)?))).map_err(e)?.flatten().collect();
+        let mut progress = false;
+        for (id, js) in rows {
+            let Ok(op) = serde_json::from_str::<Op>(&js) else { c.execute("DELETE FROM parked WHERE c=?1", [&id]).map_err(e)?; continue };
+            match op_visible(c, me, &op) {
+                None => continue,
+                Some(false) => {}
+                Some(true) => if let Admit::Apply = admit(c, me, hist, &op) {
+                    if !apply_op(c, &op, &me.serial, "nhận")?.is_empty() { res.changed += 1; }
+                    let mut fs = HashSet::new();
+                    collect_files(&Value::Object(op.f.clone()), &mut fs);
+                    need.extend(fs);
+                },
+            }
+            c.execute("DELETE FROM parked WHERE c=?1", [&id]).map_err(e)?;
+            progress = true;
+        }
+        if !progress { return Ok(()); }
+    }
+}
+
+/// Máy nhân viên: xóa hẳn dữ liệu của dự án không được giao (khi Giám đốc thu hồi dự án).
+fn purge_hidden(c: &Connection, me: &Me) -> R<usize> {
+    let Some(m) = my_member(c, me) else { return Ok(0) };
+    if m.all_da { return Ok(0); }
+    let mut n = 0;
+    for r in db::all_records(c).map_err(e)? {
+        if !SCOPED.contains(&r.coll.as_str()) { continue; }
+        let sc = scope_of(c, &r.coll, &r.id, &r.data);
+        if sc.da.is_empty() || m.sees(&sc.da) { continue; }
+        c.execute("DELETE FROM records WHERE coll=?1 AND id=?2", params![r.coll, r.id]).map_err(e)?;
+        c.execute("DELETE FROM fclock WHERE coll=?1 AND id=?2", params![r.coll, r.id]).map_err(e)?;
+        n += 1;
+    }
+    Ok(n)
+}
+
+/// Bản trùng do Google Drive tạo khi hai nơi ghi cùng tên (ví dụ "00000012 (1).sdp"): phần mềm bỏ qua, chỉ đếm để báo.
+fn count_dupes(root: &Path) -> usize {
+    let mut n = 0;
+    let mut dirs = vec![dir_team(root), dir_sync(root)];
+    dirs.extend(std::fs::read_dir(dir_sync(root).join("may")).map(|it| it.flatten().map(|x| x.path()).filter(|p| p.is_dir()).collect::<Vec<_>>()).unwrap_or_default());
+    for d in dirs {
+        if let Ok(it) = std::fs::read_dir(&d) {
+            n += it.flatten().filter(|x| { let f = x.file_name().to_string_lossy().to_string(); f.contains(" (") && (f.ends_with(".sdp") || f.ends_with(".json")) }).count();
+        }
+    }
+    n
+}
+
+/* ---------------- lệnh xóa dữ liệu toàn nhóm ---------------- */
+
+/// Máy Giám đốc phát (hoặc hủy) lệnh xóa dữ liệu trên mọi máy nhân viên, có hiệu lực sau `delay_min` phút.
+pub fn gd_wipe(c: &Connection, me: &Me, cancel: bool, gd_too: bool, delay_min: i64) -> R<Value> {
+    let gd = me.gd_sk.ok_or("Chỉ Giám đốc")?;
+    let root = root(c).ok_or("Chưa kết nối thư mục nhóm")?;
+    let mut t = team_now(c).ok_or("Chưa có nhóm")?;
+    let now = now_ms();
+    if cancel {
+        let w = t.wipe.clone().ok_or("Không có lệnh xóa nào")?;
+        if now >= w.at { return Err("Lệnh xóa đã có hiệu lực, không hủy được".into()); }
+        t.epoch = w.prev_epoch;
+        t.wipe = None;
+    } else {
+        if t.wipe.as_ref().map(|w| now < w.at).unwrap_or(false) { return Err("Đang có một lệnh xóa chờ hiệu lực".into()); }
+        let at = now + delay_min.max(0) * 60_000;
+        t.wipe = Some(team::Wipe { id: uuid::Uuid::new_v4().simple().to_string(), at, gd_too, prev_epoch: t.epoch });
+        t.epoch = at;
+    }
+    let ring = ring(c);
+    t.ver += 1; t.at = tick(c);
+    team::rewrap(&mut t, &ring, &gd);
+    sign_team(c, me, &root, &t)?;
+    Ok(json!(t.wipe))
+}
+
 pub fn status(c: &Connection, me: &Me) -> Value {
     let cfg = share_cfg(c);
     let t = team_now(c);
@@ -798,7 +1138,8 @@ pub fn status(c: &Connection, me: &Me) -> Value {
             members = json!(t.members.iter().map(|m| {
                 let last = root(c).and_then(|r| std::fs::read_dir(dir_may(&r, &m.serial)).ok()).and_then(|it| it.flatten().filter_map(|x| x.metadata().ok()?.modified().ok()).max())
                     .map(|st| chrono::DateTime::<chrono::Local>::from(st).format("%Y-%m-%d %H:%M").to_string()).unwrap_or_default();
-                json!({"serial": m.serial, "name": m.name, "machine": m.machine, "role": m.role, "status": m.status, "eff": m.eff, "joined": m.joined, "lastSeen": last, "pk": seen.get(&m.serial)})
+                json!({"serial": m.serial, "name": m.name, "machine": m.machine, "role": m.role, "status": m.status, "eff": m.eff, "joined": m.joined, "lastSeen": last, "pk": seen.get(&m.serial),
+                    "all_da": m.all_da, "projects": m.projects, "gmail": m.gmail, "bound": m.bound()})
             }).collect::<Vec<_>>());
         }
     }
@@ -811,6 +1152,10 @@ pub fn status(c: &Connection, me: &Me) -> Value {
         "lastPull": kv(c, "last_pull"), "lastPush": kv(c, "last_push"), "needFiles": kvj(c, "need_files"),
         "groups": team::GROUPS.iter().map(|(k, l)| json!([k, l])).collect::<Vec<_>>(),
         "now": now_ms(),
+        "act": if me.is_gd() { kvj(c, "act_issued") } else { kvj(c, "act") },
+        "helloWait": if me.is_gd() { kvj(c, "hello_wait") } else { Value::Null },
+        "wipe": t.as_ref().map(|t| json!(t.wipe)), "autoJoin": t.as_ref().map(|t| t.auto_join),
+        "dupes": kv(c, "dupes"), "keyless": me.lic_key.is_empty() && !me.is_gd(),
     })
 }
 
@@ -821,6 +1166,7 @@ pub fn visible(c: &Connection, me: &Me, colls: &mut Value) {
     let role = eff_role(c, me);
     let date = team::today_str();
     let now = now_ms();
+    let mem = t.member(&me.serial).cloned();
     let Some(obj) = colls.as_object_mut() else { return };
     let snapshot: Vec<(String, Vec<Value>)> = obj.iter().map(|(k, v)| (k.clone(), v.as_array().cloned().unwrap_or_default())).collect();
     for (coll, recs) in snapshot {
@@ -828,6 +1174,9 @@ pub fn visible(c: &Connection, me: &Me, colls: &mut Value) {
         for mut r in recs {
             let id = s(&r, "id");
             let sc = scope_of(c, &coll, &id, &r);
+            if let Some(m) = &mem {
+                if !m.all_da && SCOPED.contains(&coll.as_str()) && (if sc.da.is_empty() { STRICT.contains(&coll.as_str()) } else { !m.sees(&sc.da) }) { continue; }
+            }
             let keys: Vec<String> = r.as_object().map(|o| o.keys().cloned().collect()).unwrap_or_default();
             let mut drop = false;
             for k in keys {

@@ -100,6 +100,23 @@ pub struct Member {
     /// Thời điểm (đồng hồ logic) vai trò/trạng thái hiện tại bắt đầu có hiệu lực.
     #[serde(default)] pub eff: i64,
     #[serde(default)] pub joined: i64,
+    /// true: được giao mọi dự án; false: chỉ các dự án trong `projects`.
+    #[serde(default = "yes")] pub all_da: bool,
+    #[serde(default)] pub projects: Vec<String>,
+    /// Gmail được chia sẻ thư mục Drive (để nhắc Giám đốc chia sẻ / gỡ chia sẻ).
+    #[serde(default)] pub gmail: String,
+}
+impl Member {
+    /// Người này có được giao dự án `da` không. `da` rỗng = dữ liệu chung, ai cũng thấy.
+    pub fn sees(&self, da: &str) -> bool { self.all_da || da.is_empty() || self.projects.iter().any(|p| p == da) }
+    pub fn bound(&self) -> bool { !self.ed_pub.is_empty() }
+}
+
+/// Chuẩn hóa họ tên để so khớp: dựng sẵn dấu (NFC), chữ thường, gộp khoảng trắng.
+/// Dấu tiếng Việt vẫn phải đúng: "Hùng" khác "Hung".
+pub fn norm_name(s: &str) -> String {
+    use unicode_normalization::UnicodeNormalization;
+    s.nfc().collect::<String>().to_lowercase().split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
@@ -141,17 +158,23 @@ pub const GROUPS: &[(&str, &str)] = &[
     ("mau", "Mẫu biên bản dùng chung"),
     ("tl", "Tài liệu của hợp đồng"),
     ("caidat", "Thông tin đơn vị"),
+    ("bb", "Biên bản, văn bản lập từ mẫu"),
+    ("cvan", "Sổ công văn đến, đi"),
 ];
 
 pub fn default_rules() -> BTreeMap<String, BTreeMap<String, String>> {
     let mut m = BTreeMap::new();
     for (g, _) in GROUPS {
-        let tn = if *g == "caidat" { "x" } else { "d" };
-        let nv = if matches!(*g, "tiendo" | "mau" | "tl") { "d" } else { "x" };
+        // Mặc định (Giám đốc toàn quyền, 22/12/2026): mọi thay đổi của Trưởng nhóm và Nhân viên đều chờ duyệt.
+        let (tn, nv) = ("d", "d");
         m.insert(g.to_string(), BTreeMap::from([("TN".to_string(), tn.to_string()), ("NV".to_string(), nv.to_string())]));
     }
     m
 }
+
+/// Lệnh xóa dữ liệu toàn nhóm: có hiệu lực từ `at` (cho phép hủy trước đó).
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
+pub struct Wipe { pub id: String, pub at: i64, #[serde(default)] pub gd_too: bool, #[serde(default)] pub prev_epoch: i64 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 pub struct Team {
@@ -168,11 +191,19 @@ pub struct Team {
     #[serde(default)] pub wraps: BTreeMap<String, Value>,
     /// bộ khóa nhóm máy Giám đốc tự cất
     #[serde(default)] pub gd_ring: Value,
+    /// Máy mới khớp tên được nhận ngay, không chờ Giám đốc xác nhận.
+    #[serde(default)] pub auto_join: bool,
+    /// Lệnh xóa dữ liệu toàn nhóm đang chờ hoặc đã thực hiện.
+    #[serde(default)] pub wipe: Option<Wipe>,
+    /// Thay đổi có đồng hồ nhỏ hơn mốc này (trước lần xóa toàn nhóm) bị bỏ qua.
+    #[serde(default)] pub epoch: i64,
 }
 fn lease() -> u32 { 7 }
 
 impl Team {
     pub fn member(&self, serial: &str) -> Option<&Member> { self.members.iter().find(|m| m.serial == serial) }
+    /// Tìm người theo họ tên (đã chuẩn hóa), bỏ qua người đã bị xóa.
+    pub fn by_name(&self, name: &str) -> Option<&Member> { let n = norm_name(name); self.members.iter().find(|m| m.status != "off" && norm_name(&m.name) == n) }
 }
 
 /// Bộ khóa: phiên bản -> khóa 32 byte.
@@ -216,6 +247,8 @@ pub fn group_of(coll: &str, field: &str) -> &'static str {
         "bienBanMau" => "mau",
         "taiLieu" => "tl",
         "caiDat" => "caidat",
+        "bienBan" => "bb",
+        "congVan" => "cvan",
         "phieu" => "phieu",
         _ => "gd",
     }
@@ -284,12 +317,14 @@ mod tests {
 
     #[test]
     fn quyen_theo_vai_tro_va_dong_quyen() {
-        let mut t = Team { ver: 1, at: 0, director: "gd".into(), company: String::new(), members: vec![], rights: Rights::default(), lease_days: 7, keyver: 1, wraps: BTreeMap::new(), gd_ring: Value::Null };
+        let mut t = Team { ver: 1, at: 0, director: "gd".into(), company: String::new(), members: vec![], rights: Rights::default(), lease_days: 7, keyver: 1, wraps: BTreeMap::new(), gd_ring: Value::Null, auto_join: false, wipe: None, epoch: 0 };
         let sc = Scope { da: "DA1".into(), gt: "G1".into() };
         assert_eq!(mode(&t, "gd", "GD", "tc", &sc, 5, "2026-11-25"), 'n');
         assert_eq!(mode(&t, "a", "TN", "tc", &sc, 5, "2026-11-25"), 'd');
-        assert_eq!(mode(&t, "b", "NV", "tc", &sc, 5, "2026-11-25"), 'x');
-        assert_eq!(mode(&t, "b", "NV", "tiendo", &sc, 5, "2026-11-25"), 'd');
+        assert_eq!(mode(&t, "b", "NV", "tc", &sc, 5, "2026-11-25"), 'd');
+        assert_eq!(mode(&t, "b", "NV", "caidat", &sc, 5, "2026-11-25"), 'd');
+        assert_eq!(norm_name("  Nguyễn  Văn HÙNG "), norm_name("nguyễn văn hùng"));
+        assert_ne!(norm_name("Nguyen Van Hung"), norm_name("Nguyễn Văn Hùng"));
         // Toàn quyền cho máy a trong dự án DA1, có thời hạn.
         t.rights.grants.push(Grant { who: "a".into(), scope: "DA1".into(), data: "all".into(), lv: "n".into(), from: "".into(), to: "2026-12-01".into(), on: true });
         assert_eq!(mode(&t, "a", "TN", "tc", &sc, 5, "2026-11-25"), 'n');

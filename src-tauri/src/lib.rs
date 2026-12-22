@@ -32,7 +32,13 @@ struct Lic { activated: bool, name: String, role: String, exp: String, machine: 
 
 fn lic_status(c: &rusqlite::Connection) -> Lic {
     let mine = license::fmt_machine(&license::machine_bytes());
-    let Ok(Some(raw)) = db::kv_get(c, "license") else { return Lic { machine: mine, ..Default::default() } };
+    let Ok(Some(raw)) = db::kv_get(c, "license") else {
+        // Máy nhân viên vào nhóm bằng họ tên, không có key.
+        if let Some(m) = staff_me(c) {
+            return Lic { activated: true, name: m.name.clone(), role: share::eff_role(c, &m), machine: mine, serial: m.serial.clone(), director: m.director.clone(), ..Default::default() };
+        }
+        return Lic { machine: mine, ..Default::default() };
+    };
     let v: Value = serde_json::from_str(&raw).unwrap_or(Value::Null);
     let (name, key, bound) = (v["name"].as_str().unwrap_or(""), v["key"].as_str().unwrap_or(""), v["machine"].as_str().unwrap_or(""));
     let mut l = Lic { machine: mine.clone(), name: name.into(), ..Default::default() };
@@ -54,11 +60,19 @@ fn lic_status(c: &rusqlite::Connection) -> Lic {
 
 /// Danh tính máy này cho phần đồng bộ (từ key đã kích hoạt).
 fn me_of(c: &rusqlite::Connection) -> Option<share::Me> {
-    let raw = db::kv_get(c, "license").ok().flatten()?;
+    let Some(raw) = db::kv_get(c, "license").ok().flatten() else { return staff_me(c) };
     let v: Value = serde_json::from_str(&raw).ok()?;
     let key = v["key"].as_str()?.to_string();
     let (i, sk) = license::verify(&key).ok()?;
-    Some(share::Me { serial: i.serial, director: i.director, role: i.role.into(), name: v["name"].as_str().unwrap_or("").into(), machine: i.machine, lic_key: key, gd_sk: sk })
+    Some(share::Me { serial: i.serial, director: i.director, role: i.role.into(), name: v["name"].as_str().unwrap_or("").into(), machine: i.machine, lic_key: key, gd_sk: sk, dpub: String::new() })
+}
+fn staff_me(c: &rusqlite::Connection) -> Option<share::Me> {
+    let v: Value = serde_json::from_str(&db::kv_get(c, "staff").ok().flatten()?).ok()?;
+    let s = |k: &str| v[k].as_str().unwrap_or("").to_string();
+    if s("serial").is_empty() || s("dpub").is_empty() { return None; }
+    let mut m = share::Me { serial: s("serial"), director: s("director"), role: "NV".into(), name: s("name"), machine: license::fmt_machine(&license::machine_bytes()), lic_key: String::new(), gd_sk: None, dpub: s("dpub") };
+    if let Some(x) = share::team_now(c).and_then(|t| t.member(&m.serial).cloned()) { m.role = x.role; m.name = x.name; }
+    Some(m)
 }
 fn me_req(c: &rusqlite::Connection) -> R<share::Me> {
     if !lic_status(c).activated { return Err("Phần mềm chưa kích hoạt".into()); }
@@ -303,6 +317,7 @@ fn sync_round(st: &AppState) -> R<Value> {
     if !share::joined(&c) || !lic_status(&c).activated { return Ok(Value::Null); }
     let sent = share::push(&c, &m)?;
     let r = share::pull(&mut c, &m)?;
+    if m.is_gd() { let _ = share::act_issue(&c, &m, None); }
     let sent2 = share::push(&c, &m)?;
     let mut docs_n = 0;
     if m.is_gd() { if let Some(root) = share::root(&c) { docs_n = docs::publish(&c, &root, &st.dir).unwrap_or(0); } }
@@ -313,13 +328,77 @@ fn sync_round(st: &AppState) -> R<Value> {
 fn share_sync_now(st: State<AppState>) -> R<Value> { sync_round(&st) }
 
 #[tauri::command]
-fn team_save(st: State<AppState>, edits: Vec<share::MemberEdit>, rights: Option<team::Rights>, lease_days: Option<u32>) -> R<u64> {
+fn team_save(st: State<AppState>, edits: Vec<share::MemberEdit>, rights: Option<team::Rights>, lease_days: Option<u32>, auto_join: Option<bool>) -> R<u64> {
     let c = st.conn.lock().unwrap();
     let m = me_req(&c)?;
-    let v = share::gd_save(&c, &m, &edits, rights, lease_days)?;
+    let v = share::gd_save(&c, &m, &edits, rights, lease_days, auto_join)?;
+    let _ = share::act_issue(&c, &m, None);
     drop(c);
     st.kick.store(true, Ordering::Relaxed);
     Ok(v)
+}
+
+/// Máy nhân viên không có key: chọn thư mục nhóm và nhập họ tên đúng như danh sách nhân sự.
+#[tauri::command]
+fn staff_join(st: State<AppState>, path: String, name: String) -> R<Lic> {
+    let mut c = st.conn.lock().unwrap();
+    if db::kv_get(&c, "license").ok().flatten().is_some() { return Err("Máy này đã có key, dùng mục Chia sẻ và đồng bộ để kết nối".into()); }
+    if name.trim().is_empty() { return Err("Nhập họ tên".into()); }
+    backup(&st.dir, &c)?;
+    let mine = license::fmt_machine(&license::machine_bytes());
+    share::staff_join_name(&mut c, std::path::Path::new(&path), &name, &mine)?;
+    drop(c);
+    st.kick.store(true, Ordering::Relaxed);
+    Ok(lic_status(&st.conn.lock().unwrap()))
+}
+
+#[tauri::command]
+fn hello_confirm(st: State<AppState>, serial: String, ed_pub: String, ok: bool) -> R<String> {
+    let c = st.conn.lock().unwrap();
+    let m = me_req(&c)?;
+    let n = share::gd_confirm(&c, &m, &serial, &ed_pub, ok)?;
+    if ok { let _ = share::act_issue(&c, &m, None); }
+    drop(c);
+    st.kick.store(true, Ordering::Relaxed);
+    Ok(n)
+}
+
+/// Máy Giám đốc phát lệnh kích hoạt dài hạn (tối đa 30 ngày), ví dụ trước khi đi công tác.
+#[tauri::command]
+fn act_issue(st: State<AppState>, days: u32) -> R<Option<i64>> {
+    let c = st.conn.lock().unwrap();
+    let m = me_req(&c)?;
+    if !m.is_gd() { return Err("Chỉ Giám đốc".into()); }
+    share::act_issue(&c, &m, Some(days))
+}
+
+/// Lệnh xóa dữ liệu toàn nhóm. Bắt buộc: câu xác nhận đúng, 4 ký tự cuối của key Giám đốc, sao lưu trước.
+#[tauri::command]
+fn team_wipe(st: State<AppState>, phrase: String, tail: String, cancel: bool, gd_too: bool) -> R<Value> {
+    let c = st.conn.lock().unwrap();
+    let m = me_req(&c)?;
+    if !m.is_gd() { return Err("Chỉ Giám đốc".into()); }
+    if !cancel {
+        if phrase.trim() != "XOA TOAN BO DU LIEU" { return Err("Câu xác nhận chưa đúng".into()); }
+        let key: String = m.lic_key.chars().filter(|x| x.is_ascii_alphanumeric()).collect();
+        if tail.trim().len() < 4 || !key.to_uppercase().ends_with(&tail.trim().to_uppercase()) { return Err("4 ký tự cuối của key Giám đốc chưa đúng".into()); }
+        backup(&st.dir, &c)?;
+    }
+    let r = share::gd_wipe(&c, &m, cancel, gd_too, 30)?;
+    drop(c);
+    st.kick.store(true, Ordering::Relaxed);
+    Ok(r)
+}
+
+/// Máy Giám đốc gửi lại toàn bộ dữ liệu cho nhóm (sau khi xóa dữ liệu trên máy nhân viên).
+#[tauri::command]
+fn team_republish(st: State<AppState>) -> R<usize> {
+    let mut c = st.conn.lock().unwrap();
+    let m = me_req(&c)?;
+    let n = share::republish_all(&mut c, &m, "Giám đốc gửi lại dữ liệu")?;
+    drop(c);
+    st.kick.store(true, Ordering::Relaxed);
+    Ok(n)
 }
 
 #[tauri::command]
@@ -485,7 +564,7 @@ pub fn run() {
             save_file, read_file, file_store, file_read, file_path,
             send_telegram, send_email, set_tray, quit,
             share_status, share_probe, share_create, share_join, share_disconnect, share_settings, share_sync_now, sync_kick,
-            team_save, phieu_decide, field_log, docs_list, docs_inbox, docs_inbox_done, docs_root, ai_scan, ai_test
+            team_save, staff_join, hello_confirm, act_issue, team_wipe, team_republish, phieu_decide, field_log, docs_list, docs_inbox, docs_inbox_done, docs_root, ai_scan, ai_test
         ])
         .run(tauri::generate_context!())
         .expect("không khởi động được Sổ Dự Án");
