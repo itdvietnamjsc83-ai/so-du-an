@@ -51,7 +51,7 @@ export function renderSide() {
     ...HOOK.nav(),
     ['nhacviec', 'bell', 'Nhắc việc & thông báo', true, 0, 'Dữ liệu'],
     ['dongbo', 'sync', 'Chia sẻ & đồng bộ', true, 0, 'Dữ liệu'],
-    ['keys', 'key', 'Quản lý key', can('key'), 0, 'Dữ liệu'],
+    ['keys', 'key', S.share?.joined ? 'Nhân sự & máy' : 'Quản lý key', can('key'), 0, 'Dữ liệu'],
     ['caidat', 'gear', 'Cài đặt & nhật ký', true, 0, 'Dữ liệu'],
   ];
   let grp = '';

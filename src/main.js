@@ -16,7 +16,7 @@ import { DEV } from './developer.js';
 import * as BB from './bienban.js';
 import { start as startNotify } from './notify.js';
 import { listen } from '@tauri-apps/api/event';
-import { afterSync, lockGate, maybeWizard, waitBanner } from './team.js';
+import { afterSync, lockGate, maybeWizard, waitBanner, staffJoin, pendingNotice } from './team.js';
 
 /** Quyền cần cho mỗi thao tác (kiểm tra lại ở đây, phòng khi nút còn sót trên màn hình). */
 const ACTPERM = {
@@ -70,13 +70,15 @@ function gate(msg = '') {
   const l = S.lic || {};
   $('#app').hidden = true;
   $('#gate').innerHTML = `<div class="gate"><div class="act-card"><div class="brand-mark" style="width:44px;height:44px;font-size:20px">S</div>
-    <h1>Kích hoạt Sổ Dự Án</h1><p class="muted">Nhập key do Giám đốc hoặc nhà cung cấp gửi cho bạn. Không cần kết nối mạng.</p>
+    <h1>Kích hoạt Sổ Dự Án</h1><p class="muted">Máy Giám đốc: nhập key do nhà cung cấp gửi. Không cần kết nối mạng.</p>
     ${l.error ? `<div class="err">${esc(l.error)}</div>` : ''}
     <div class="field"><label>Mã máy này (gửi cho Giám đốc để được cấp key)</label><div class="row"><span class="mcode grow" id="g-mcode">${esc(l.machine || '')}</span><button class="btn sm" data-act="copy" data-src="g-mcode">Sao chép</button></div></div>
     <div class="field"><label for="g-name">Họ tên</label><input id="g-name" value="${esc(l.name || '')}" autocomplete="name"></div>
     <div class="field"><label for="g-key">Key kích hoạt</label><textarea id="g-key" class="keyarea" rows="5" placeholder="SDA-XX-....."></textarea></div>
     <div class="err" id="g-msg">${esc(msg)}</div>
     <button class="btn pri" data-act="g-ok" style="width:100%;justify-content:center">Kích hoạt</button>
+    <div class="bbsec" style="margin-top:4px"><h3>Máy Trưởng nhóm, Nhân viên: không cần key</h3><p class="muted" style="margin:0 0 8px">Chọn thư mục nhóm Giám đốc đã chia sẻ trên Google Drive, rồi nhập đúng họ tên của bạn.</p>
+    <button class="btn" data-act="g-staff" style="width:100%;justify-content:center">Kết nối thư mục nhóm và đăng nhập</button></div>
     <button class="linkbtn muted" data-act="g-prov" style="font-size:12px">Nhà cung cấp: cấp key Giám đốc</button></div></div>`;
 }
 A['g-ok'] = async () => {
@@ -87,6 +89,7 @@ A['g-ok'] = async () => {
   catch (e) { $('#g-msg').textContent = String(e); }
 };
 A['g-prov'] = () => providerModal();
+A['g-staff'] = () => staffJoin(async () => { $('#gate').innerHTML = ''; await enter(); });
 
 /* ---------- vào phần mềm ---------- */
 async function enter() {
@@ -99,6 +102,7 @@ async function enter() {
   render();
   if (!enter.started) { enter.started = true; startNotify(); listen('sda-synced', ev => afterSync(ev.payload, false).catch(console.error)); }
   maybeWizard();
+  setTimeout(() => pendingNotice(true), 1500);
 }
 async function syncAutostart() { try { const want = !!S.nh.autostart; if ((await autoIs()) !== want) await (want ? autoOn() : autoOff()); } catch (e) { console.warn('autostart', e); } }
 

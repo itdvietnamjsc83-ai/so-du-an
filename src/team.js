@@ -81,6 +81,18 @@ A['share-create'] = async () => {
   const dv = S.caiDat.find(x => x.id === 'donVi');
   confirmBox('Tạo thư mục nhóm?', `Thư mục: <b class="num">${esc(p)}</b><br><br>Toàn bộ dữ liệu hiện có trên máy này được đưa lên làm dữ liệu gốc của nhóm (đã mã hóa). Phần mềm tự sao lưu trước khi làm.`, 'Tạo', () => go(dv?.ten || ''), false);
 };
+/** Máy nhân viên không có key: chọn thư mục nhóm rồi nhập họ tên đúng như danh sách nhân sự Giám đốc lập. */
+export async function staffJoin(onDone) {
+  const p = await pickRoot(); if (!p) return;
+  modal('Đăng nhập máy nhân viên', `<div class="note">Thư mục nhóm: <span class="num">${esc(p)}</span></div>
+    <div class="field"><label for="sj-name">Họ và tên (đúng như Giám đốc đã khai báo, có dấu)</label><input id="sj-name" autocomplete="name"></div>
+    <div class="err" id="sj-msg"></div>`, `<button class="btn" data-close="1">Hủy</button><button class="btn pri" data-act="sj-ok">Đăng nhập</button>`);
+  A['sj-ok'] = async () => {
+    const name = $('#sj-name').value.trim(); if (!name) { $('#sj-msg').textContent = 'Nhập họ tên'; return; }
+    try { const lic = await api('staff_join', { path: p, name }); closeModal(); S.lic = lic; await kvSet('shareAsked', true); toast('Đã gửi yêu cầu. Chờ Giám đốc xác nhận máy này.', 6000); onDone && await onDone(); }
+    catch (e) { $('#sj-msg').textContent = String(e); }
+  };
+}
 A['share-join'] = async () => {
   const p = await pickRoot(); if (!p) return;
   let info; try { info = await api('share_probe', { path: p }); } catch (e) { toast(String(e)); return; }
@@ -104,7 +116,7 @@ export async function afterSync(r, manual) {
   if (!r) { if (manual) toast('Chưa kết nối thư mục nhóm'); return; }
   if (r.error) { if (manual) toast('Không đồng bộ được: ' + r.error, 5000); return; }
   const p = r.pull || {};
-  const changed = (p.changed || 0) + (p.late || 0) + (p.accepted || []).length + (p.team_changed ? 1 : 0);
+  const changed = (p.changed || 0) + (p.late || 0) + (p.accepted || []).length + (p.team_changed ? 1 : 0) + (p.hellos || 0) + (p.wiped ? 1 : 0);
   const before = S.lic?.role;
   if (changed || manual || r.lock) {
     const info = await api('app_info'); S.lic = info.license;
@@ -113,6 +125,8 @@ export async function afterSync(r, manual) {
     rerender();
   }
   if ((p.accepted || []).length) toast('Đã nhận vào nhóm: ' + p.accepted.join(', '), 5000);
+  if (p.wiped) toast('Đã xóa dữ liệu theo lệnh của Giám đốc', 8000);
+  if (isGD()) pendingNotice(false);
   if (p.late) toast(`Có ${p.late} thay đổi sửa muộn cần duyệt`, 5000);
   if (before && S.lic?.role && before !== S.lic.role) toast('Giám đốc đã đổi vai trò của bạn thành ' + ROLE_NAME[S.lic.role], 6000);
   if (manual) toast(`Đã đồng bộ${r.sent ? `, gửi ${r.sent}` : ''}${p.changed ? `, nhận ${p.changed}` : ''} thay đổi`);
@@ -126,7 +140,9 @@ export function lockGate() {
   const T = {
     lock: ['Máy đã bị tạm khóa', 'Giám đốc đã tạm khóa máy này. Dữ liệu vẫn còn trên máy nhưng không xem được cho đến khi Giám đốc mở khóa.'],
     off: ['Máy đã bị xóa khỏi nhóm', 'Giám đốc đã xóa máy này khỏi nhóm. Dữ liệu dự án trên máy đã được xóa. Liên hệ Giám đốc nếu cần dùng lại.'],
-    lease: [`Đã lâu chưa đồng bộ`, `Máy chưa nhận được dữ liệu nhóm quá ${S.share?.team?.lease_days || 7} ngày nên tạm khóa. Bật mạng và Google Drive, chờ Drive tải xong rồi bấm Đồng bộ ngay.`],
+    lease: ['Hết hạn lệnh kích hoạt', `Máy chưa nhận được lệnh kích hoạt mới từ máy Giám đốc${S.share?.act?.until ? ' (lệnh cũ hết hạn ' + fmtT(S.share.act.until) + ')' : ''}. Kiểm tra mạng và Google Drive (thư mục nhóm phải truy cập được), chờ Drive tải xong rồi bấm Đồng bộ ngay. Nếu vẫn khóa, báo Giám đốc mở phần mềm trên máy Giám đốc.`],
+    clock: ['Đồng hồ máy bị chỉnh lùi', 'Ngày giờ của máy này sớm hơn lần dùng trước. Chỉnh lại ngày giờ đúng (tự động theo Internet) rồi bấm Đồng bộ ngay.'],
+    nojoin: ['Chưa kết nối thư mục nhóm', 'Máy nhân viên phải truy cập được thư mục nhóm trên Google Drive mới dùng được phần mềm.'],
   }[lk] || ['Máy đang khóa', ''];
   $('#app').hidden = true; $('#gate').dataset.lock = lk; closeModal();
   $('#gate').innerHTML = `<div class="gate"><div class="act-card"><div class="brand-mark" style="width:44px;height:44px;font-size:20px;background:var(--bad)">!</div>
@@ -135,7 +151,9 @@ export function lockGate() {
     ${lk === 'off' ? '' : `<button class="btn pri" data-act="sync-now" style="width:100%;justify-content:center">Đồng bộ ngay</button>`}</div></div>`;
   return true;
 }
-export const waitBanner = () => S.share?.lock === 'wait' ? `<div class="ro-banner">Máy này đang <b>chờ Giám đốc nhận vào nhóm</b>. Khi máy Giám đốc mở phần mềm, máy này được nhận tự động và tải dữ liệu nhóm về. <button class="btn sm" data-act="sync-now">Đồng bộ ngay</button></div>` : '';
+const leaseWarn = () => { const u = S.share?.act?.until; if (isGD() || !joined() || !u) return ''; const left = (u - Date.now()) / 864e5;
+  return left <= 2 ? `<div class="ro-banner">Lệnh kích hoạt còn <b>${Math.max(0, Math.ceil(left))} ngày</b> (đến ${fmtT(u)}). Máy sẽ tự khóa nếu không nhận được lệnh mới: kiểm tra Google Drive đang đồng bộ thư mục nhóm. <button class="btn sm" data-act="sync-now">Đồng bộ ngay</button></div>` : ''; };
+export const waitBanner = () => leaseWarn() + (S.share?.lock === 'wait' ? `<div class="ro-banner">Máy này đang <b>chờ Giám đốc xác nhận máy</b>. Khi máy Giám đốc mở phần mềm và bấm Xác nhận máy, máy này tải dữ liệu nhóm về. <button class="btn sm" data-act="sync-now">Đồng bộ ngay</button></div>` : '');
 
 /* ================= Hướng dẫn Google Drive ================= */
 function guideHtml() {
@@ -149,27 +167,28 @@ function guideHtml() {
     <li>Mở ổ Google Drive trên máy (Windows: ổ <b>G:</b> > Drive của tôi; macOS: Finder > Google Drive > Drive của tôi). Tạo thư mục <b>SoDuAn_DungChung</b>.</li>
     <li>Trong Sổ Dự Án: <b>Chia sẻ & đồng bộ</b> > <b>Tạo thư mục nhóm</b> > chọn thư mục vừa tạo.</li>
     <li>Mở drive.google.com, chuột phải <b>SoDuAn_DungChung</b> > <b>Chia sẻ</b> > nhập Gmail từng nhân viên > chọn quyền <b>Người chỉnh sửa</b> > Gửi.</li>
-    <li>Cấp key cho từng nhân viên ở mục <b>Quản lý key</b> (cần mã máy của họ).</li>
+    <li>Ở mục <b>Nhân sự & máy</b>: bấm <b>+ Thêm nhân sự</b>, nhập đúng họ tên, vai trò, dự án được giao, Gmail. Không cần cấp key.</li>
   </ol>
   <h3>B. Máy nhân viên</h3>
   <ol class="steps-ol">
     <li>Cài Google Drive cho máy tính, đăng nhập <b>đúng Gmail đã được chia sẻ</b>.</li>
     <li>Trên drive.google.com > <b>Được chia sẻ với tôi</b> > chuột phải <b>SoDuAn_DungChung</b> > <b>Sắp xếp</b> > <b>Thêm lối tắt vào Drive</b> > Drive của tôi. Có lối tắt thì thư mục mới hiện trên ổ Google Drive của máy.</li>
     <li>Để làm việc khi mất mạng: trên ổ Google Drive, chuột phải thư mục > <b>Truy cập ngoại tuyến</b> > <b>Có thể dùng khi không có mạng</b> (hoặc trong cài đặt Google Drive chọn <b>Phản chiếu tệp</b>).</li>
-    <li>Kích hoạt key, rồi <b>Chia sẻ & đồng bộ</b> > <b>Kết nối thư mục nhóm</b> > chọn SoDuAn_DungChung trong ổ Google Drive.</li>
-    <li>Máy Giám đốc mở phần mềm là tự nhận máy mới vào nhóm. Bấm <b>Đồng bộ ngay</b> để tải dữ liệu.</li>
+    <li>Mở Sổ Dự Án, ở màn hình đầu bấm <b>Kết nối thư mục nhóm và đăng nhập</b> > chọn SoDuAn_DungChung trong ổ Google Drive > nhập <b>đúng họ tên</b> như Giám đốc đã khai báo (cả dấu). Không cần key.</li>
+    <li>Giám đốc mở phần mềm, thấy thông báo máy mới, bấm <b>Xác nhận máy</b>. Máy nhân viên tự tải dữ liệu các dự án được giao.</li>
   </ol>
   <h3>C. Quyền và duyệt</h3>
-  <p>Mặc định mọi sửa của Trưởng nhóm, Nhân viên gửi về Giám đốc duyệt (mục <b>Duyệt thay đổi</b>). Giám đốc cho sửa ngay theo người, dự án, thời hạn ở mục <b>Bảng quyền</b>. Phần nào đặt "Ẩn" thì máy nhân viên không thấy.</p>
+  <p>Mặc định <b>mọi</b> sửa của Trưởng nhóm, Nhân viên (kể cả nhỏ nhất) chỉ là bản ghi tạm, gửi về Giám đốc duyệt (mục <b>Duyệt thay đổi</b>). Giám đốc cho sửa ngay theo người, dự án, thời hạn ở mục <b>Bảng quyền</b>. Phần nào đặt "Ẩn" thì máy nhân viên không thấy.</p>
   <h3>D. Lỗi thường gặp</h3>
   <table><tbody>
     <tr><td><b>Chưa thấy dữ liệu nhóm trong thư mục</b></td><td>Google Drive chưa tải xong, hoặc chưa thêm lối tắt (bước B2). Chờ vài phút rồi thử lại.</td></tr>
     <tr><td><b>Không ghi được vào thư mục</b></td><td>Được chia sẻ quyền Người xem. Giám đốc đổi sang Người chỉnh sửa.</td></tr>
     <tr><td><b>Thư mục thuộc Giám đốc khác</b></td><td>Chọn nhầm thư mục, hoặc key do Giám đốc khác cấp.</td></tr>
-    <tr><td><b>Máy nhân viên chờ mãi</b></td><td>Máy Giám đốc chưa mở phần mềm hoặc chưa có mạng. Mở phần mềm trên máy Giám đốc, bấm Đồng bộ ngay.</td></tr>
-    <tr><td><b>Máy tự khóa vì lâu chưa đồng bộ</b></td><td>Bật mạng, kiểm tra Google Drive đang chạy và đã đăng nhập, bấm Đồng bộ ngay.</td></tr>
+    <tr><td><b>Máy nhân viên chờ mãi</b></td><td>Giám đốc chưa bấm Xác nhận máy. Mở phần mềm trên máy Giám đốc > Nhân sự & máy > Xác nhận máy.</td></tr>
+    <tr><td><b>Tên không có trong danh sách nhân sự</b></td><td>Nhập sai chữ hoặc thiếu dấu. Hỏi Giám đốc tên đã khai báo ở Nhân sự & máy.</td></tr>
+    <tr><td><b>Máy tự khóa: hết hạn lệnh kích hoạt</b></td><td>Máy không đọc được thư mục nhóm quá 7 ngày, hoặc máy Giám đốc lâu không mở. Bật mạng, kiểm tra Google Drive, bấm Đồng bộ ngay; Giám đốc đi công tác thì phát lệnh dài hạn trước.</td></tr>
     <tr><td><b>Thấy tệp tên có "(1)" trong 1_DongBo</b></td><td>Không sao, phần mềm bỏ qua. Không sửa, không xóa tệp trong 1_DongBo.</td></tr>
-    <tr><td><b>Nhân viên nghỉ việc</b></td><td>Quản lý key > Xóa khỏi nhóm (dữ liệu trên máy đó tự xóa khi máy nhận lệnh), rồi vào Drive <b>bỏ chia sẻ</b> Gmail của người đó.</td></tr>
+    <tr><td><b>Nhân viên nghỉ việc</b></td><td>Nhân sự & máy > Xóa khỏi nhóm (dữ liệu trên máy đó tự xóa khi máy nhận lệnh), rồi vào Drive <b>bỏ chia sẻ</b> Gmail của người đó.</td></tr>
   </tbody></table>
   <p class="muted">Không di chuyển, đổi tên hay xóa thư mục SoDuAn_DungChung và 1_DongBo. Tài liệu trong 2_DuLieu do máy Giám đốc tự sắp xếp; phần mềm không bao giờ xóa tệp ở đây (gói thầu bị xóa thì chuyển vào _ThungRac).</p></div>`;
 }
@@ -204,30 +223,115 @@ V.dongbo = () => {
   ${isGD() ? membersPanel() : ''}`;
 };
 
-/* ================= Nhân viên & vai trò (máy Giám đốc) ================= */
+/* ================= Nhân sự, vai trò, dự án được giao (máy Giám đốc) ================= */
+const daNames = m => m.all_da !== false ? 'Mọi dự án' : ((m.projects || []).map(id => daById(id)?.ten || id).join(', ') || '(chưa giao dự án nào)');
 function membersPanel() {
-  const ms = S.share?.members || [];
-  return `<section class="panel"><div class="panel-h"><h2>Nhân viên trong nhóm</h2><span class="muted">Máy mới kết nối thư mục được nhận tự động nếu key do bạn cấp</span></div>
-  <div class="tbl-wrap"><table><thead><tr><th>Người dùng</th><th>Mã key</th><th>Vai trò</th><th>Trạng thái</th><th>Gửi gần nhất</th><th></th></tr></thead><tbody>
-  ${ms.map(m => `<tr><td><b>${esc(m.name)}</b><div class="muted num">${esc(m.machine || '')}</div></td><td class="num">${esc(m.serial)}</td>
-    <td>${m.status === 'off' ? ROLE_NAME[m.role] : `<select data-mrole="${m.serial}"><option value="TN" ${m.role === 'TN' ? 'selected' : ''}>Trưởng nhóm</option><option value="NV" ${m.role === 'NV' ? 'selected' : ''}>Nhân viên</option></select>`}</td>
+  const sh = S.share || {}; const ms = sh.members || []; const wait = sh.helloWait || [];
+  const act = sh.act || {}; const left = act.until ? Math.ceil((act.until - Date.now()) / 864e5) : null;
+  return `${wait.length ? `<section class="panel"><div class="panel-h"><h2>Máy mới xin vào nhóm · ${wait.length}</h2><span class="muted">Nhân viên đã nhập đúng họ tên. Kiểm tra mã máy rồi xác nhận.</span></div>
+  <div class="tbl-wrap"><table><thead><tr><th>Họ tên</th><th>Mã máy</th><th>Gửi lúc</th><th></th></tr></thead><tbody>
+  ${wait.map(h => `<tr><td><b>${esc(h.name)}</b>${h.rebind ? `<div class="wn">Người này đang dùng máy ${esc(h.oldMachine || '')}. Xác nhận máy mới thì máy cũ tự xóa dữ liệu.</div>` : ''}</td><td class="num">${esc(h.machine)}</td><td class="date">${fmtT(h.at)}</td>
+    <td class="nowrap"><button class="btn sm ghost-bad" data-act="h-no" data-s="${esc(h.serial)}" data-k="${esc(h.ed_pub)}">Từ chối</button><button class="btn sm pri" data-act="h-ok" data-s="${esc(h.serial)}" data-k="${esc(h.ed_pub)}">Xác nhận máy</button></td></tr>`).join('')}
+  </tbody></table></div></section>` : ''}
+  <section class="panel"><div class="panel-h"><h2>Danh sách nhân sự</h2><button class="btn sm pri" data-act="p-new">+ Thêm nhân sự</button></div>
+  <div class="panel-b muted" style="padding-bottom:0">Máy nhân viên không cần key: cài phần mềm, chọn thư mục nhóm trên Google Drive, nhập <b>đúng họ tên</b> như danh sách này (cả dấu). Sai tên thì không đăng nhập được.</div>
+  <div class="tbl-wrap"><table><thead><tr><th>Họ tên</th><th>Vai trò</th><th>Dự án được giao</th><th>Máy</th><th>Trạng thái</th><th>Gửi gần nhất</th><th></th></tr></thead><tbody>
+  ${ms.map(m => `<tr><td><b>${esc(m.name)}</b>${m.gmail ? `<div class="muted">${esc(m.gmail)}</div>` : ''}</td>
+    <td>${m.status === 'off' ? ROLE_NAME[m.role] : `<select data-mrole="${m.serial}" aria-label="Vai trò"><option value="TN" ${m.role === 'TN' ? 'selected' : ''}>Trưởng nhóm</option><option value="NV" ${m.role === 'NV' ? 'selected' : ''}>Nhân viên</option></select>`}</td>
+    <td style="max-width:260px">${esc(daNames(m))}</td>
+    <td class="num">${m.bound ? esc(m.machine || 'đã kết nối') : '<span class="muted">chưa kết nối</span>'}</td>
     <td>${pill(m.status === 'active' ? 'Đang dùng' : m.status === 'lock' ? 'Tạm khóa' : 'Đã xóa', m.status === 'active' ? 'good' : m.status === 'lock' ? 'warn' : 'bad')}</td>
     <td class="date">${esc(m.lastSeen || '—')}</td>
-    <td class="nowrap">${m.status === 'off' ? '' : m.status === 'lock' ? `<button class="btn sm" data-act="m-unlock" data-id="${m.serial}">Mở khóa</button>` : `<button class="btn sm" data-act="m-lock" data-id="${m.serial}">Khóa tạm</button>`}${m.status !== 'off' ? `<button class="btn sm ghost-bad" data-act="m-del" data-id="${m.serial}">Xóa khỏi nhóm</button>` : ''}</td></tr>`).join('') || '<tr><td colspan="6" class="empty">Chưa có máy nhân viên nào kết nối.</td></tr>'}
-  </tbody></table></div></section>`;
+    <td class="nowrap">${m.status === 'off' ? '' : `<button class="btn sm" data-act="p-edit" data-id="${m.serial}">Sửa</button>${m.status === 'lock' ? `<button class="btn sm" data-act="m-unlock" data-id="${m.serial}">Mở khóa</button>` : `<button class="btn sm" data-act="m-lock" data-id="${m.serial}">Khóa tạm</button>`}<button class="btn sm ghost-bad" data-act="m-del" data-id="${m.serial}">Xóa khỏi nhóm</button>`}</td></tr>`).join('') || '<tr><td colspan="7" class="empty">Chưa có nhân sự. Bấm "+ Thêm nhân sự".</td></tr>'}
+  </tbody></table></div>
+  <div class="panel-b"><label class="rp-l"><input type="checkbox" class="check" id="auto-join" ${sh.autoJoin ? 'checked' : ''}>Tự nhận máy mới khi nhập đúng họ tên (không cần bấm Xác nhận máy)</label></div></section>
+  <section class="panel"><div class="panel-h"><h2>Lệnh kích hoạt</h2></div><div class="panel-b">
+    <p style="margin-top:0">Máy này tự phát lệnh kích hoạt mỗi ngày vào thư mục nhóm. Máy nhân viên chỉ mở được khi có lệnh còn hạn; mất kết nối thư mục quá hạn thì tự khóa.</p>
+    <div class="calc"><span>Lệnh hiện hành</span><b>${act.until ? 'hiệu lực đến ' + fmtT(act.until) + (left !== null ? ` (còn ${left} ngày)` : '') : 'chưa phát'}</b><span>Phát lúc</span><span>${fmtT(act.issued)}</span></div>
+    <div class="row" style="margin-top:10px;flex-wrap:wrap">Đi công tác, không mở máy này nhiều ngày? <select id="act-days" aria-label="Số ngày">${[7, 14, 21, 30].map(n => `<option value="${n}">${n} ngày</option>`).join('')}</select><button class="btn sm" data-act="act-long">Phát lệnh dài hạn</button></div></div></section>
+  ${dangerZone()}`;
 }
 const oldKeys = V.keys;
-V.keys = () => oldKeys() + (joined() && isGD() ? membersPanel() : '');
+V.keys = () => !(joined() && isGD()) ? oldKeys() : `<div class="head"><div><h1>Nhân sự & máy</h1><p class="sub">Giám đốc lập danh sách nhân sự, giao dự án, xác nhận máy, khóa hoặc xóa máy. Máy nhân viên tự làm theo khi đồng bộ, không cần key.</p></div></div>
+  ${membersPanel()}
+  <details class="panel" style="padding:12px 16px"><summary><b>Key cấp theo cách cũ</b> <span class="muted">(chỉ cần cho máy đã dùng key từ bản 0.2.0 trở về trước)</span></summary>${oldKeys()}</details>`;
 const member = s => (S.share?.members || []).find(m => m.serial === s);
 async function saveMember(m, patch, msg) {
-  try { await api('team_save', { edits: [{ serial: m.serial, role: patch.role || m.role, status: patch.status || m.status, eff_date: '' }], rights: null, leaseDays: null });
-    await load(); rerender(); toast(msg, 4000); } catch (e) { toast(String(e), 5000); }
+  try { await api('team_save', { edits: [{ serial: m.serial, role: patch.role || m.role, status: patch.status || m.status, eff_date: '', ...patch.extra }], rights: null, leaseDays: null, autoJoin: null });
+    await load(); rerender(); if (msg) toast(msg, 4000); } catch (e) { toast(String(e), 5000); }
 }
-A['m-lock'] = el => { const m = member(el.dataset.id); confirmBox('Khóa tạm máy này?', `Máy của <b>${esc(m.name)}</b> sẽ hiện màn hình khóa khi nhận lệnh (lần đồng bộ tiếp theo). Dữ liệu trên máy giữ nguyên, mở khóa lại được. Sửa đổi máy đó làm sau thời điểm khóa sẽ về đây thành phiếu để bạn quyết định.`, 'Khóa tạm', () => saveMember(m, { status: 'lock' }, 'Đã khóa. Lệnh có hiệu lực khi máy đó đồng bộ.')); };
-A['m-unlock'] = el => { const m = member(el.dataset.id); saveMember(m, { status: 'active' }, 'Đã mở khóa'); };
-A['m-del'] = el => { const m = member(el.dataset.id); confirmBox('Xóa khỏi nhóm?', `Khi máy của <b>${esc(m.name)}</b> nhận lệnh, phần mềm trên máy đó <b>xóa toàn bộ dữ liệu dự án và tệp đính kèm</b>, rồi khóa hẳn. Key của người này bị thu hồi. Khóa mã hóa của nhóm được thay để máy đó không đọc được thay đổi mới.<br><br><b>Sau đó</b> hãy vào Google Drive bỏ chia sẻ thư mục với Gmail của người này. Không hoàn tác được.`, 'Xóa khỏi nhóm', async () => {
-  S.revoked.push({ id: uid('RV'), serial: m.serial, ten: m.name, ngay: today() }); await flush();
-  await saveMember(m, { status: 'off' }, 'Đã xóa khỏi nhóm. Nhớ bỏ chia sẻ Google Drive với người này.'); }); };
+const personFields = m => [
+  { k: 'name', label: 'Họ và tên (nhân viên phải nhập đúng như thế này)', value: m?.name || '', req: 1 },
+  { k: 'role', label: 'Vai trò', type: 'select', opts: [['NV', 'Nhân viên'], ['TN', 'Trưởng nhóm']], value: m?.role || 'NV', half: 1 },
+  { k: 'gmail', label: 'Gmail được chia sẻ Google Drive', value: m?.gmail || '', half: 1, ph: 'ten@gmail.com' },
+  { k: 'all', label: 'Giao mọi dự án (kể cả dự án tạo sau này)', type: 'check', value: m ? m.all_da !== false : true },
+  { k: 'projects', label: 'Hoặc chỉ các dự án (khi bỏ tích ô trên)', type: 'checks', opts: S.duAnList.map(a => [a.id, a.ten]), value: m?.projects || [] },
+];
+A['p-new'] = () => formModal({ title: 'Thêm nhân sự', fields: personFields(null), ok: 'Thêm và gửi đi', onSave: async v => {
+  try { await api('team_save', { edits: [{ serial: '', name: v.name, role: v.role, status: 'active', eff_date: '', all_da: v.all, projects: v.projects, gmail: v.gmail }], rights: null, leaseDays: null, autoJoin: null });
+    await load(); rerender(); toast(`Đã thêm ${v.name}. Nhớ chia sẻ thư mục Drive cho ${v.gmail || 'Gmail của người này'}.`, 6000); } catch (e) { return String(e); } } });
+A['p-edit'] = el => { const m = member(el.dataset.id); formModal({ title: 'Sửa nhân sự', fields: personFields(m), ok: 'Lưu và gửi đi', onSave: async v => {
+  try { await api('team_save', { edits: [{ serial: m.serial, name: v.name, role: v.role, status: m.status, eff_date: '', all_da: v.all, projects: v.projects, gmail: v.gmail }], rights: null, leaseDays: null, autoJoin: null });
+    await load(); rerender(); toast('Đã lưu. Máy của người này tự cập nhật ở lần đồng bộ sau: dự án không được giao sẽ bị xóa khỏi máy.', 6000); } catch (e) { return String(e); } } }); };
+A['h-ok'] = async el => { try { const n = await api('hello_confirm', { serial: el.dataset.s, edPub: el.dataset.k, ok: true }); await load(); rerender(); toast(`Đã nhận máy của ${n} vào nhóm`, 5000); } catch (e) { toast(String(e), 5000); } };
+A['h-no'] = el => confirmBox('Từ chối máy này?', 'Máy này không vào được nhóm. Nếu đúng là nhân viên của bạn, họ cần cài lại phần mềm và gửi yêu cầu lại.', 'Từ chối', async () => {
+  try { await api('hello_confirm', { serial: el.dataset.s, edPub: el.dataset.k, ok: false }); await load(); rerender(); toast('Đã từ chối'); } catch (e) { toast(String(e), 5000); } });
+A['act-long'] = async () => { const days = +($('#act-days')?.value || 7);
+  try { await api('act_issue', { days }); await load(); rerender(); toast(`Đã phát lệnh kích hoạt ${days} ngày. Máy nhân viên nhận khi Drive đồng bộ xong.`, 5000); } catch (e) { toast(String(e), 5000); } };
+document.addEventListener('change', async e => { if (e.target.id === 'auto-join') {
+  try { await api('team_save', { edits: [], rights: null, leaseDays: null, autoJoin: e.target.checked }); await load(); rerender(); toast('Đã lưu'); } catch (x) { toast(String(x), 5000); } } });
+
+/* ================= Vùng nguy hiểm: xóa dữ liệu toàn nhóm (máy Giám đốc) ================= */
+function dangerZone() {
+  const w = S.share?.wipe; const waiting = w && w.at > Date.now();
+  return `<section class="panel" style="border-color:var(--bad)"><div class="panel-h"><h2 style="color:var(--bad)">Vùng nguy hiểm</h2></div><div class="panel-b">
+    ${waiting ? `<div class="note warn">Lệnh <b>xóa dữ liệu trên mọi máy nhân viên</b> sẽ có hiệu lực lúc <b>${fmtT(w.at)}</b>. Còn hủy được đến lúc đó.</div><button class="btn danger" data-act="wipe-cancel">Hủy lệnh xóa</button>`
+      : `<p style="margin-top:0">Xóa toàn bộ dữ liệu dự án trên <b>mọi máy Trưởng nhóm, Nhân viên</b> (khi các máy đó nhận lệnh). Dùng khi lộ dữ liệu, mất máy, hoặc làm lại từ đầu. Lệnh chờ 30 phút mới có hiệu lực và hủy được trong thời gian đó.</p>
+      <div class="row" style="flex-wrap:wrap"><button class="btn ghost-bad" data-act="wipe-start">Xóa dữ liệu toàn nhóm…</button>${w ? `<button class="btn" data-act="republish">Gửi lại toàn bộ dữ liệu cho nhóm</button><span class="muted">Lần xóa gần nhất: ${fmtT(w.at)}</span>` : ''}</div>`}
+  </div></section>`;
+}
+A['wipe-start'] = () => {
+  const ms = (S.share?.members || []).filter(m => m.status !== 'off');
+  S.wz = { step: 1 };
+  modal('Xóa dữ liệu toàn nhóm · bước 1/3', `<div class="note warn">Phần mềm trên <b>${ms.length} máy</b> (${esc(ms.map(m => m.name).join(', ') || 'chưa có')}) sẽ xóa <b>${S.duAnList.length} dự án, ${S.goiThau.length} gói thầu, ${S.congViec.length} công việc</b> và mọi tệp đính kèm khi nhận lệnh.</div>
+    <label class="rp-l"><input type="checkbox" class="check" id="wz-gd">Xóa cả dữ liệu trên máy Giám đốc này (sau khi đã sao lưu)</label>
+    <p class="muted">Thư mục Google Drive chung không bị xóa. Bản Word ai đó đã lưu ra chỗ khác cũng không xóa được. Sau khi xóa, nhớ gỡ chia sẻ Drive với người không còn làm.</p>`,
+    `<button class="btn" data-close="1">Hủy</button><button class="btn pri danger" data-act="wipe-2">Tiếp tục</button>`);
+};
+A['wipe-2'] = () => { S.wz.gdToo = !!$('#wz-gd')?.checked;
+  modal('Xóa dữ liệu toàn nhóm · bước 2/3', `<p>Trước khi phát lệnh, phần mềm <b>tự sao lưu toàn bộ dữ liệu</b> của máy này vào thư mục sao lưu (không bỏ qua được).</p>
+    <div class="field"><label for="wz-phrase">Gõ đúng câu: <b class="num">XOA TOAN BO DU LIEU</b></label><input id="wz-phrase" autocomplete="off"></div>
+    <div class="field"><label for="wz-tail">4 ký tự cuối của key Giám đốc</label><input id="wz-tail" maxlength="6" autocomplete="off" style="width:120px"></div>`,
+    `<button class="btn" data-close="1">Hủy</button><button class="btn pri danger" data-act="wipe-3">Tiếp tục</button>`); };
+A['wipe-3'] = () => { S.wz.phrase = $('#wz-phrase').value; S.wz.tail = $('#wz-tail').value;
+  if (S.wz.phrase.trim() !== 'XOA TOAN BO DU LIEU') { toast('Câu xác nhận chưa đúng'); return; }
+  confirmBox('Xóa dữ liệu toàn nhóm · bước 3/3', `Phát lệnh xóa${S.wz.gdToo ? ' (gồm cả máy Giám đốc)' : ''}. Lệnh có hiệu lực sau <b>30 phút</b>; trong 30 phút đó bạn vẫn hủy được ở mục Vùng nguy hiểm.`, 'Phát lệnh xóa', async () => {
+    try { await api('team_wipe', { phrase: S.wz.phrase, tail: S.wz.tail, cancel: false, gdToo: S.wz.gdToo }); S.wz = null; await load(); rerender(); toast('Đã sao lưu và phát lệnh xóa. Có hiệu lực sau 30 phút.', 6000); }
+    catch (e) { toast(String(e), 6000); } }); };
+A['wipe-cancel'] = () => confirmBox('Hủy lệnh xóa?', 'Các máy nhân viên giữ nguyên dữ liệu.', 'Hủy lệnh xóa', async () => {
+  try { await api('team_wipe', { phrase: '', tail: '', cancel: true, gdToo: false }); await load(); rerender(); toast('Đã hủy lệnh xóa'); } catch (e) { toast(String(e), 5000); } }, false);
+A['republish'] = () => confirmBox('Gửi lại toàn bộ dữ liệu?', 'Máy nhân viên nhận lại dữ liệu của các dự án được giao.', 'Gửi lại', async () => {
+  try { const n = await api('team_republish'); toast(`Đã gửi lại ${n} bản ghi`); } catch (e) { toast(String(e), 5000); } }, false);
+
+/* ================= Thông báo có tác vụ chờ duyệt (máy Giám đốc) ================= */
+let lastNotice = -1;
+export async function pendingNotice(force) {
+  if (!isGD() || !joined()) return;
+  const n = S.phieu.filter(p => p.status === 'cho').length; const h = (S.share?.helloWait || []).length;
+  const key = n * 1000 + h;
+  if (!force && key <= lastNotice) { lastNotice = key; return; }
+  lastNotice = key;
+  if (!n && !h) return;
+  const lines = [n ? `${n} phiếu thay đổi chờ duyệt` : '', h ? `${h} máy mới xin vào nhóm` : ''].filter(Boolean);
+  try { const { isPermissionGranted, requestPermission, sendNotification } = await import('@tauri-apps/plugin-notification');
+    if (await isPermissionGranted() || (await requestPermission()) === 'granted') sendNotification({ title: 'Sổ Dự Án: có tác vụ chờ duyệt', body: lines.join(', ') }); } catch { /* không có quyền thông báo */ }
+  if (document.querySelector('#modal-root .modal')) { toast('Có tác vụ chờ duyệt: ' + lines.join(', '), 6000); return; }
+  modal('Có tác vụ chờ duyệt', `<div class="note">${lines.map(esc).join('<br>')}</div><p class="muted">Dữ liệu nhân viên sửa chỉ vào sổ chính sau khi bạn duyệt.</p>`,
+    `<button class="btn" data-close="1">Để sau</button>${h ? '<button class="btn" data-act="go-keys">Xem máy mới</button>' : ''}${n ? '<button class="btn pri" data-act="go-duyet">Mở Duyệt thay đổi</button>' : ''}`);
+}
+A['go-duyet'] = () => { closeModal(); S.view = 'duyet'; rerender(); };
+A['go-keys'] = () => { closeModal(); S.view = 'keys'; rerender(); };
+
 document.addEventListener('change', async e => {
   const t = e.target;
   if (t.dataset.mrole) { const m = member(t.dataset.mrole); if (m && t.value !== m.role) await saveMember(m, { role: t.value }, `Đã đổi ${m.name} thành ${ROLE_NAME[t.value]}. Máy đó tự đổi giao diện khi đồng bộ.`); }
@@ -252,7 +356,7 @@ V.quyen = () => {
   <section class="panel"><div class="panel-h"><h2>Khóa sổ</h2><button class="btn sm pri" data-act="q-lock">+ Khóa sổ</button></div><div class="tbl-wrap"><table><thead><tr><th>Phạm vi</th><th>Ghi chú</th><th>Từ lúc</th><th></th></tr></thead><tbody>
   ${(R.locks || []).map((l, i) => `<tr><td>${esc(scName(l.scope))}</td><td>${esc(l.ten || '')}</td><td class="date">${fmtT(l.at)}</td><td><button class="btn sm" data-act="q-ldel" data-i="${i}">Mở khóa</button></td></tr>`).join('') || '<tr><td colspan="4" class="empty">Chưa khóa sổ dự án, gói thầu nào.</td></tr>'}
   </tbody></table></div><div class="panel-b muted">Sau thời điểm khóa sổ, nhân viên chỉ xem được. Máy nào sửa khi chưa nhận lệnh khóa (mất mạng) thì thay đổi về đây thành phiếu "sửa muộn" để bạn nhận hoặc hủy.</div></section>
-  <section class="panel"><div class="panel-h"><h2>Bảo vệ máy nhân viên</h2></div><div class="panel-b"><label class="row" style="gap:8px">Máy nhân viên tự khóa nếu không đồng bộ quá <input type="number" min="1" max="365" data-q="lease" value="${R.lease}" style="width:80px"> ngày</label></div></section>`;
+  <section class="panel"><div class="panel-h"><h2>Bảo vệ máy nhân viên</h2></div><div class="panel-b"><label class="row" style="gap:8px">Lệnh kích hoạt hằng ngày có hiệu lực <input type="number" min="1" max="30" data-q="lease" value="${R.lease}" style="width:80px"> ngày</label></div></section>`;
 };
 document.addEventListener('change', e => {
   const q = e.target.dataset.q; if (!q || !RQ) return;
