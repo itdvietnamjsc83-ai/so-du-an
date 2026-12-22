@@ -197,8 +197,36 @@ pub struct Team {
     #[serde(default)] pub wipe: Option<Wipe>,
     /// Thay đổi có đồng hồ nhỏ hơn mốc này (trước lần xóa toàn nhóm) bị bỏ qua.
     #[serde(default)] pub epoch: i64,
+    /// Cài đặt đồng bộ do Giám đốc đặt, máy nhân viên tự áp dụng.
+    #[serde(default)] pub sync: SyncCfg,
 }
 fn lease() -> u32 { 7 }
+
+/// Cài đặt đồng bộ của cả nhóm. Chỉ máy Giám đốc đặt; máy Trưởng nhóm, Nhân viên không có cài đặt riêng.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct SyncCfg {
+    /// Máy nhân viên đọc và gửi bản tin mỗi N phút.
+    #[serde(default = "d_every")] pub every_min: u32,
+    /// Gói đồng bộ cũ hơn N ngày tự xóa (bản đầy đủ mới nhất luôn có trên máy Giám đốc).
+    #[serde(default = "lease")] pub keep_days: u32,
+    /// Có tệp tín hiệu mà sau N phút chưa có tệp dữ liệu khớp: báo lỗi và yêu cầu gửi lại.
+    #[serde(default = "d_wait")] pub wait_min: u32,
+    /// Máy Giám đốc tự phát bản tin (mặc định). Tắt: chỉ phát khi Giám đốc bấm "Phát bản tin ngay".
+    #[serde(default = "yes")] pub gd_auto: bool,
+    /// Máy nhân viên báo dữ liệu cũ hoặc lệch: máy Giám đốc tự gửi bản đầy đủ riêng cho máy đó.
+    #[serde(default = "yes")] pub auto_full: bool,
+}
+fn d_every() -> u32 { 2 }
+fn d_wait() -> u32 { 30 }
+impl Default for SyncCfg { fn default() -> Self { SyncCfg { every_min: 2, keep_days: 7, wait_min: 30, gd_auto: true, auto_full: true } } }
+impl SyncCfg {
+    pub fn clamp(mut self) -> Self {
+        self.every_min = self.every_min.clamp(1, 120);
+        self.keep_days = self.keep_days.clamp(3, 60);
+        self.wait_min = self.wait_min.clamp(5, 24 * 60);
+        self
+    }
+}
 
 impl Team {
     pub fn member(&self, serial: &str) -> Option<&Member> { self.members.iter().find(|m| m.serial == serial) }
@@ -317,7 +345,7 @@ mod tests {
 
     #[test]
     fn quyen_theo_vai_tro_va_dong_quyen() {
-        let mut t = Team { ver: 1, at: 0, director: "gd".into(), company: String::new(), members: vec![], rights: Rights::default(), lease_days: 7, keyver: 1, wraps: BTreeMap::new(), gd_ring: Value::Null, auto_join: false, wipe: None, epoch: 0 };
+        let mut t = Team { ver: 1, at: 0, director: "gd".into(), company: String::new(), members: vec![], rights: Rights::default(), lease_days: 7, keyver: 1, wraps: BTreeMap::new(), gd_ring: Value::Null, auto_join: false, wipe: None, epoch: 0, sync: Default::default() };
         let sc = Scope { da: "DA1".into(), gt: "G1".into() };
         assert_eq!(mode(&t, "gd", "GD", "tc", &sc, 5, "2026-11-25"), 'n');
         assert_eq!(mode(&t, "a", "TN", "tc", &sc, 5, "2026-11-25"), 'd');

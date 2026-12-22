@@ -5,7 +5,9 @@
 //!   <gốc>/1_DongBo/nhom.json            nhận diện nhóm, Giám đốc ký
 //!   <gốc>/1_DongBo/nhom/team-NNNNNN.json danh sách nhân viên, vai trò, bảng quyền, khóa nhóm (Giám đốc ký)
 //!   <gốc>/1_DongBo/may/<số key>/hello.json      máy xin vào nhóm
-//!   <gốc>/1_DongBo/may/<số key>/NNNNNNNN.sdp   gói thay đổi
+//!   <gốc>/1_DongBo/may/<số key>/NNNNNNNN.tin   tệp tín hiệu của gói (xem share/tin.rs)
+//!   <gốc>/1_DongBo/may/<số key>/NNNNNNNN.sdp   tệp dữ liệu của gói
+//!   <gốc>/1_DongBo/may/<số key>/muc.json, trangthai.json  danh mục gói, báo cáo tình trạng máy
 //!   <gốc>/1_DongBo/tep/<tên>.bin        tệp đính kèm đã mã hóa
 //!   <gốc>/2_DuLieu/...                   thư mục tài liệu (máy Giám đốc quản lý)
 //! Gộp theo từng trường: lần sửa sau cùng thắng (đồng hồ logic, hòa thì theo số key).
@@ -31,7 +33,10 @@ pub fn ensure(c: &Connection) -> rusqlite::Result<()> {
            coll TEXT, id TEXT, label TEXT, f TEXT, old TEXT, new TEXT, kind TEXT, note TEXT, overw INTEGER DEFAULT 0);
          CREATE TABLE IF NOT EXISTS team_hist(ver INTEGER PRIMARY KEY, at INTEGER, body TEXT NOT NULL);
          CREATE TABLE IF NOT EXISTS seen(serial TEXT PRIMARY KEY, seq INTEGER NOT NULL);
-         CREATE TABLE IF NOT EXISTS parked(c TEXT PRIMARY KEY, op TEXT NOT NULL);",
+         CREATE TABLE IF NOT EXISTS parked(c TEXT PRIMARY KEY, op TEXT NOT NULL);
+         CREATE TABLE IF NOT EXISTS sent(seq INTEGER PRIMARY KEY, at INTEGER, kind TEXT, tin TEXT, sdp TEXT);
+         CREATE TABLE IF NOT EXISTS got(serial TEXT, seq INTEGER, PRIMARY KEY(serial,seq));
+         CREATE TABLE IF NOT EXISTS waitq(serial TEXT, seq INTEGER, since INTEGER, why TEXT, PRIMARY KEY(serial,seq));",
     )
 }
 
@@ -170,7 +175,7 @@ pub fn act_issue(c: &Connection, me: &Me, days: Option<u32>) -> R<Option<i64>> {
     let now = now_ms();
     let today = team::today_str();
     let cur = kvj(c, "act_issued");
-    let want = days.map(|d| d.clamp(1, 30)).unwrap_or(t.lease_days.clamp(1, 30));
+    let want = days.map(|d| d.clamp(1, 90)).unwrap_or(t.lease_days.clamp(1, 90));
     let until = now + want as i64 * 86_400_000;
     // Không phát lại trong ngày, trừ khi lệnh mới dài hơn lệnh đang có, hoặc tệp trên Drive bị mất.
     let same_day = cur["day"].as_str() == Some(today.as_str()) && act_path(&root).exists();
@@ -435,7 +440,7 @@ pub fn gd_connect(c: &mut Connection, me: &Me, root: &Path, company: &str) -> R<
     let mut r = Ring::new();
     r.insert(1, team::rand32());
     set_ring(c, &r)?;
-    let mut t = Team { ver: 1, at: tick(c), director: me.serial.clone(), company: company.into(), members: vec![], rights: Default::default(), lease_days: 7, keyver: 1, wraps: BTreeMap::new(), gd_ring: Value::Null, auto_join: false, wipe: None, epoch: 0 };
+    let mut t = Team { ver: 1, at: tick(c), director: me.serial.clone(), company: company.into(), members: vec![], rights: Default::default(), lease_days: 7, keyver: 1, wraps: BTreeMap::new(), gd_ring: Value::Null, auto_join: false, wipe: None, epoch: 0, sync: Default::default() };
     team::rewrap(&mut t, &r, &gd);
     sign_team(c, me, root, &t)?;
     // Đưa toàn bộ dữ liệu hiện có lên làm điểm xuất phát.
@@ -509,8 +514,8 @@ pub fn staff_connect(c: &mut Connection, me: &Me, root: &Path) -> R<()> {
         "ed_pub": team::hex(ed.verifying_key().as_bytes()), "x_pub": team::hex(PublicKey::from(&x).as_bytes()), "at": now_ms()});
     write_atomic(&dir_may(root, &me.serial).join("hello.json"), team::sign_doc(&ed, &body).to_string().as_bytes())?;
     let tx = c.transaction().map_err(e)?;
-    for t in ["records", "fclock", "outbox", "flog", "seen", "team_hist", "changelog", "parked"] { tx.execute(&format!("DELETE FROM {t}"), []).map_err(e)?; }
-    tx.execute("DELETE FROM kv WHERE key IN ('ring','team_seen_at','pkseq','follow')", []).map_err(e)?;
+    for t in ["records", "fclock", "outbox", "flog", "seen", "team_hist", "changelog", "parked", "sent", "got", "waitq"] { tx.execute(&format!("DELETE FROM {t}"), []).map_err(e)?; }
+    tx.execute("DELETE FROM kv WHERE key IN ('ring','team_seen_at','pkseq','follow','need_full','full_done','tin_bad','report_w','last_purge')", []).map_err(e)?;
     tx.commit().map_err(e)?;
     kvs(c, "share", &json!({"root": root.to_string_lossy(), "at": now_ms()}))?;
     let _ = pull(c, me);
@@ -531,10 +536,13 @@ fn collect_files(v: &Value, out: &mut HashSet<String>) {
 }
 fn tep_name(rel: &str) -> String { rel.trim_start_matches("files/").replace(['/', '\\'], "_") + ".bin" }
 
-/// Ghi các thay đổi chưa gửi thành một gói mới. Trả số thay đổi đã gửi.
-pub fn push(c: &Connection, me: &Me) -> R<usize> {
+/// Ghi các thay đổi chưa gửi thành một gói mới (tệp tín hiệu + tệp dữ liệu). Trả số thay đổi đã gửi.
+/// Máy Giám đốc đặt chế độ thủ công: chỉ phát khi bấm "Phát bản tin ngay".
+pub fn push(c: &Connection, me: &Me) -> R<usize> { push_ex(c, me, false) }
+pub fn push_ex(c: &Connection, me: &Me, force: bool) -> R<usize> {
     let Some(root) = root(c) else { return Ok(0) };
     if !lock_state(c, me).is_empty() { return Ok(0); }
+    if me.is_gd() && !force && team_now(c).map(|t| !t.sync.gd_auto).unwrap_or(false) { return Ok(0); }
     let pushed: i64 = kv(c, "pushed").and_then(|s| s.parse().ok()).unwrap_or(0);
     let mut st = c.prepare("SELECT seq, op FROM outbox WHERE seq > ?1 ORDER BY seq").map_err(e)?;
     let rows: Vec<(i64, String)> = st.query_map([pushed], |r| Ok((r.get(0)?, r.get(1)?))).map_err(e)?.flatten().collect();
@@ -557,15 +565,15 @@ pub fn push(c: &Connection, me: &Me) -> R<usize> {
             }
         }
     }
-    let seq: i64 = kv(c, "pkseq").and_then(|s| s.parse().ok()).unwrap_or(0).max(max_seq_in(&dir_may(&root, &me.serial))) + 1;
+    let seq = tin::next_seq(c, &root, me);
+    let da = tin::da_of_ops(c, &ops);
+    let n_ops = ops.len();
     let (n, ct) = team::seal(key, json!({"ops": ops}).to_string().as_bytes());
     let msg = format!("{}|{}|{}|{}|{}", me.serial, seq, team.keyver, n, ct);
     let sig = team::sign_bytes(&signer(c, me)?, msg.as_bytes());
-    let pk = json!({"v": 1, "s": me.serial, "seq": seq, "kv": team.keyver, "n": n, "c": ct, "sig": sig, "at": now_ms()});
-    write_atomic(&dir_may(&root, &me.serial).join(format!("{seq:08}.sdp")), pk.to_string().as_bytes())?;
-    db::kv_set(c, "pkseq", &seq.to_string()).map_err(e)?;
+    let pk = json!({"v": 2, "s": me.serial, "seq": seq, "kind": "ops", "kv": team.keyver, "n": n, "c": ct, "sig": sig, "at": now_ms()});
+    tin::write_pair(c, me, &root, seq, "ops", "", &pk, n_ops, da)?;
     db::kv_set(c, "pushed", &rows.last().unwrap().0.to_string()).map_err(e)?;
-    c.execute("INSERT INTO seen(serial,seq) VALUES(?1,?2) ON CONFLICT(serial) DO UPDATE SET seq=MAX(seq, excluded.seq)", params![me.serial, seq]).map_err(e)?;
     db::kv_set(c, "last_push", &now_ms().to_string()).map_err(e)?;
     Ok(rows.len())
 }
@@ -577,7 +585,7 @@ fn max_seq_in(d: &Path) -> i64 {
 
 #[derive(Serialize, Default, Debug)]
 pub struct PullResult { pub ops: usize, pub changed: usize, pub late: usize, pub team_changed: bool, pub accepted: Vec<String>, pub errors: Vec<String>, pub lock: String,
-    pub wiped: bool, pub hellos: usize, pub dupes: usize }
+    pub wiped: bool, pub hellos: usize, pub dupes: usize, pub full: bool, pub resent: usize }
 
 /// Đọc các phiên bản nhóm mới, cập nhật khóa, trạng thái máy này.
 fn read_teams(c: &Connection, me: &Me, root: &Path, res: &mut PullResult) -> R<()> {
@@ -629,7 +637,7 @@ fn read_teams(c: &Connection, me: &Me, root: &Path, res: &mut PullResult) -> R<(
                     (Some(oa), Some(op)) => (!oa && m.all_da) || m.projects.iter().any(|p| !op.iter().any(|x| x.as_str() == Some(p))),
                     _ => false,
                 };
-                if widened { c.execute("DELETE FROM seen", []).map_err(e)?; }
+                if widened { for q in ["DELETE FROM seen", "DELETE FROM got", "DELETE FROM waitq"] { c.execute(q, []).map_err(e)?; } }
                 kvs(c, "my_da", &key)?;
             }
         }
@@ -641,7 +649,7 @@ fn read_teams(c: &Connection, me: &Me, root: &Path, res: &mut PullResult) -> R<(
 /// Xóa dữ liệu theo lệnh xóa toàn nhóm. Gói cũ vẫn đọc tiếp nhưng thay đổi trước mốc xóa (epoch) bị bỏ qua.
 fn wipe_epoch(c: &Connection, root: &Path, w: &team::Wipe) -> R<()> {
     let dd = kv(c, "data_dir").map(PathBuf::from);
-    for t in ["records", "fclock", "flog", "changelog", "sync_base", "parked"] { let _ = c.execute(&format!("DELETE FROM {t}"), []); }
+    for t in ["records", "fclock", "flog", "changelog", "sync_base", "parked", "waitq"] { let _ = c.execute(&format!("DELETE FROM {t}"), []); }
     // Thay đổi chưa gửi của máy này cũng bỏ (đã thuộc dữ liệu cũ).
     let last: i64 = c.query_row("SELECT COALESCE(MAX(seq),0) FROM outbox", [], |r| r.get(0)).unwrap_or(0);
     db::kv_set(c, "pushed", &last.to_string()).map_err(e)?;
@@ -656,7 +664,7 @@ fn wipe_epoch(c: &Connection, root: &Path, w: &team::Wipe) -> R<()> {
 /// Xóa sạch dữ liệu trên máy bị Giám đốc xóa khỏi nhóm.
 pub fn wipe(c: &Connection) -> R<()> {
     let dd = kv(c, "data_dir").map(PathBuf::from);
-    for t in ["records", "fclock", "outbox", "flog", "seen", "changelog", "sync_base", "parked"] { let _ = c.execute(&format!("DELETE FROM {t}"), []); }
+    for t in ["records", "fclock", "outbox", "flog", "seen", "changelog", "sync_base", "parked", "sent", "got", "waitq"] { let _ = c.execute(&format!("DELETE FROM {t}"), []); }
     c.execute("DELETE FROM kv WHERE key NOT LIKE 'license%' AND key NOT IN ('staff','dev')", []).map_err(e)?;
     db::kv_set(c, "removed", &now_ms().to_string()).map_err(e)?;
     if let Some(dd) = dd {
@@ -760,56 +768,26 @@ pub fn pull(c: &mut Connection, me: &Me) -> R<PullResult> {
     let r = ring(c);
     let Some(latest) = hist.last().cloned() else { return Ok(res) };
     let mut need: HashSet<String> = kvj(c, "need_files").as_array().map(|a| a.iter().filter_map(|x| x.as_str().map(String::from)).collect()).unwrap_or_default();
-    let dirs: Vec<PathBuf> = std::fs::read_dir(dir_sync(&root).join("may")).map(|it| it.flatten().map(|x| x.path()).filter(|p| p.is_dir()).collect()).unwrap_or_default();
+    // Máy nhân viên chưa được nhận vào nhóm (chưa có khóa): chưa đọc gói, chưa báo lỗi.
+    let ready = me.is_gd() || (!r.is_empty() && matches!(lock_state(c, me).as_str(), "" | "lease" | "clock"));
+    let dirs: Vec<PathBuf> = if ready { std::fs::read_dir(dir_sync(&root).join("may")).map(|it| it.flatten().map(|x| x.path()).filter(|p| p.is_dir()).collect()).unwrap_or_default() } else { vec![] };
+    let ctx = tin::Ctx { hist: &hist, latest: &latest, ring: &r, epoch, gd_keeps };
     for d in dirs {
         let serial = d.file_name().unwrap().to_string_lossy().to_string();
-        let seen: i64 = c.query_row("SELECT seq FROM seen WHERE serial=?1", [&serial], |r| r.get(0)).optional().map_err(e)?.unwrap_or(0);
-        let mut files: Vec<(i64, PathBuf)> = std::fs::read_dir(&d).map(|it| it.flatten().filter_map(|x| {
-            let n = x.file_name().to_string_lossy().to_string();
-            n.strip_suffix(".sdp").and_then(|v| v.parse::<i64>().ok()).map(|v| (v, x.path())) }).collect()).unwrap_or_default();
-        files.sort();
         let pub_key = if serial == latest.director { Some(me.director_pub()?) } else { latest.member(&serial).and_then(|m| team::vk(&m.ed_pub).ok()) };
         let Some(pk) = pub_key else { continue };
-        for (seq, p) in files.into_iter().filter(|(v, _)| *v > seen) {
-            let Ok(b) = std::fs::read(&p) else { break };
-            let Ok(v) = serde_json::from_slice::<Value>(&b) else { break }; // tệp đang tải dở
-            let msg = format!("{}|{}|{}|{}|{}", s(&v, "s"), v["seq"], v["kv"], s(&v, "n"), s(&v, "c"));
-            if s(&v, "s") != serial || v["seq"].as_i64() != Some(seq) || !team::verify_bytes(&pk, msg.as_bytes(), &s(&v, "sig")) {
-                res.errors.push(format!("Bỏ qua gói {} của máy {} vì chữ ký không hợp lệ", seq, serial));
-                c.execute("INSERT INTO seen(serial,seq) VALUES(?1,?2) ON CONFLICT(serial) DO UPDATE SET seq=excluded.seq", params![serial, seq]).map_err(e)?;
-                continue;
-            }
-            let Some(key) = r.get(&(v["kv"].as_u64().unwrap_or(0) as u32)) else { break }; // chưa có khóa
-            let Ok(plain) = team::open(key, &s(&v, "n"), &s(&v, "c")) else { break };
-            let body: Value = serde_json::from_slice(&plain).unwrap_or(Value::Null);
-            let ops: Vec<Op> = body["ops"].as_array().map(|a| a.iter().filter_map(|x| serde_json::from_value(x.clone()).ok()).collect()).unwrap_or_default();
-            let tx = c.transaction().map_err(e)?;
-            for op in &ops {
-                if op.s != serial { continue; }
-                if op.t < epoch && !(me.is_gd() && gd_keeps && serial == latest.director) { continue; }
-                if !me.is_gd() && serial != me.serial {
-                    match op_visible(&tx, me, op) {
-                        Some(true) => {}
-                        Some(false) => continue,
-                        None => { tx.execute("INSERT OR REPLACE INTO parked(c, op) VALUES(?1, ?2)", params![op.c, serde_json::to_string(op).unwrap()]).map_err(e)?; continue; }
-                    }
-                }
-                observe(&tx, op.t);
-                res.ops += 1;
-                match if serial == me.serial { Admit::Apply } else { admit(&tx, me, &hist, op) } {
-                    Admit::Apply => {
-                        let ch = apply_op(&tx, op, &me.serial, if serial == me.serial { "sửa" } else { "nhận" })?;
-                        if !ch.is_empty() { res.changed += 1; }
-                        let mut fs = HashSet::new();
-                        collect_files(&Value::Object(op.f.clone()), &mut fs);
-                        need.extend(fs);
-                    }
-                    Admit::Late(why) => { make_late(&tx, me, op, &why)?; res.late += 1; }
-                    Admit::Drop => {}
-                }
-            }
-            tx.execute("INSERT INTO seen(serial,seq) VALUES(?1,?2) ON CONFLICT(serial) DO UPDATE SET seq=excluded.seq", params![serial, seq]).map_err(e)?;
-            tx.commit().map_err(e)?;
+        tin::read_folder(c, me, &root, &serial, &pk, &ctx, &mut res, &mut need)?;
+    }
+    if ready {
+        // Báo cáo tình trạng: đọc của máy khác, gửi lại gói máy khác báo thiếu, ghi của máy này.
+        let reports = tin::read_reports(me, &root, &latest)?;
+        res.resent = tin::serve_resends(c, me, &root, &reports)?;
+        if me.is_gd() {
+            tin::gd_health(c, me, &latest, &reports, latest.sync.gd_auto)?;
+            tin::purge_own(c, me, &root, latest.sync.keep_days, None)?;
+        } else {
+            let gd_wm = reports.get(&latest.director).and_then(|v| v["wm"][&me.serial].as_i64());
+            tin::purge_own(c, me, &root, latest.sync.keep_days, gd_wm)?;
         }
     }
     if !me.is_gd() { retry_parked(c, me, &hist, &mut res, &mut need)?; purge_hidden(c, me)?; }
@@ -819,6 +797,7 @@ pub fn pull(c: &mut Connection, me: &Me) -> R<PullResult> {
     kvs(c, "need_files", &json!(missing))?;
     db::kv_set(c, "last_pull", &now_ms().to_string()).map_err(e)?;
     if res.late > 0 { push(c, me)?; }
+    if ready { tin::write_report(c, me, &root)?; }
     Ok(res)
 }
 
@@ -970,7 +949,7 @@ pub fn gd_save(c: &Connection, me: &Me, edits: &[MemberEdit], rights: Option<tea
         m.eff = eff;
     }
     if let Some(r) = rights { t.rights = r; }
-    if let Some(l) = lease_days { t.lease_days = l.clamp(1, 30); }
+    if let Some(l) = lease_days { t.lease_days = l.clamp(1, 90); }
     if let Some(a) = auto_join { t.auto_join = a; }
     let mut ring = ring(c);
     if rotate { t.keyver += 1; ring.insert(t.keyver, team::rand32()); set_ring(c, &ring)?; }
@@ -978,6 +957,38 @@ pub fn gd_save(c: &Connection, me: &Me, edits: &[MemberEdit], rights: Option<tea
     team::rewrap(&mut t, &ring, &gd);
     sign_team(c, me, &root, &t)?;
     Ok(t.ver)
+}
+
+/// Máy Giám đốc đặt cài đặt đồng bộ cho cả nhóm (máy nhân viên tự áp dụng khi nhận bản tin nhóm).
+pub fn gd_sync_cfg(c: &Connection, me: &Me, cfg: team::SyncCfg) -> R<u64> {
+    let gd = me.gd_sk.ok_or("Chỉ Giám đốc")?;
+    let root = root(c).ok_or("Chưa kết nối thư mục nhóm")?;
+    let mut t = team_now(c).ok_or("Chưa có nhóm")?;
+    t.sync = cfg.clamp();
+    let ring = ring(c);
+    t.ver += 1; t.at = tick(c);
+    team::rewrap(&mut t, &ring, &gd);
+    sign_team(c, me, &root, &t)?;
+    Ok(t.ver)
+}
+
+/// Máy Giám đốc bấm "Phát bản tin ngay": phát mọi thay đổi đang giữ, bản đầy đủ máy nhân viên đang xin, lệnh kích hoạt.
+pub fn publish_now(c: &mut Connection, me: &Me) -> R<Value> {
+    if !me.is_gd() { return Err("Chỉ Giám đốc".into()); }
+    let root = root(c).ok_or("Chưa kết nối thư mục nhóm")?;
+    let sent = push_ex(c, me, true)?;
+    let t = team_now(c).ok_or("Chưa có nhóm")?;
+    let reports = tin::read_reports(me, &root, &t)?;
+    let fs = kvj(c, "full_sent");
+    let mut fulls = 0;
+    for m in t.members.iter().filter(|m| m.status == "active" && m.bound()) {
+        let Some(r) = reports.get(&m.serial) else { continue };
+        let req = s(&r["full"], "req");
+        if !req.is_empty() && s(&fs[&m.serial], "req") != req && tin::send_full(c, me, &m.serial, &req, &s(&r["full"], "why")).is_ok() { fulls += 1; }
+    }
+    let _ = act_issue(c, me, None);
+    let p = pull(c, me)?;
+    Ok(json!({"sent": sent, "fulls": fulls, "pull": p}))
 }
 
 /// Giám đốc quyết định một phiếu: đồng ý các dòng chọn (đưa vào dữ liệu, gửi mọi máy) hoặc hủy.
@@ -1156,6 +1167,14 @@ pub fn status(c: &Connection, me: &Me) -> Value {
         "helloWait": if me.is_gd() { kvj(c, "hello_wait") } else { Value::Null },
         "wipe": t.as_ref().map(|t| json!(t.wipe)), "autoJoin": t.as_ref().map(|t| t.auto_join),
         "dupes": kv(c, "dupes"), "keyless": me.lic_key.is_empty() && !me.is_gd(),
+        "sync": t.as_ref().map(|t| json!(t.sync)),
+        "health": if me.is_gd() { kvj(c, "health") } else { Value::Null },
+        "fullSent": if me.is_gd() { kvj(c, "full_sent") } else { Value::Null },
+        "mine": json!({
+            "waiting": c.prepare("SELECT serial,seq,since,why FROM waitq ORDER BY since").ok().map(|mut st| st.query_map([], |r| Ok(json!({"s": r.get::<_, String>(0)?, "seq": r.get::<_, i64>(1)?, "since": r.get::<_, i64>(2)?, "why": r.get::<_, String>(3)?})))
+                .map(|it| it.flatten().map(|mut v| { if let Some(t) = &t { v["who"] = json!(tin::member_name(t, &s(&v, "s"))); } v }).collect::<Vec<_>>()).unwrap_or_default()).unwrap_or_default(),
+            "bad": kvj(c, "tin_bad"), "needFull": kvj(c, "need_full"), "fullDone": kvj(c, "full_done"),
+        }),
     })
 }
 
@@ -1202,6 +1221,9 @@ pub fn field_log(c: &Connection, limit: i64, overw_only: bool) -> R<Value> {
         "new": r.get::<_, String>(9)?, "kind": r.get::<_, String>(10)?, "note": r.get::<_, String>(11)?, "overw": r.get::<_, i64>(12)? != 0}))).map_err(e)?;
     Ok(Value::Array(rows.flatten().collect()))
 }
+
+pub mod tin;
+pub use tin::{send_full, want_full};
 
 #[cfg(test)]
 mod tests;

@@ -305,6 +305,7 @@ fn share_disconnect(st: State<AppState>) -> R<()> {
 #[tauri::command]
 fn share_settings(st: State<AppState>, every: u32) -> R<()> {
     let c = st.conn.lock().unwrap();
+    if me_of(&c).map(|m| !m.is_gd()).unwrap_or(false) && share::joined(&c) { return Err("Máy này đồng bộ theo cài đặt của Giám đốc".into()); }
     let mut v: Value = db::kv_get(&c, "share").ok().flatten().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or(json!({}));
     v["every"] = json!(every.clamp(1, 120));
     db::kv_set(&c, "share", &v.to_string()).map_err(e)
@@ -338,6 +339,44 @@ fn team_save(st: State<AppState>, edits: Vec<share::MemberEdit>, rights: Option<
     Ok(v)
 }
 
+/// Máy Giám đốc đặt cài đặt đồng bộ cho cả nhóm.
+#[tauri::command]
+fn team_sync_cfg(st: State<AppState>, cfg: team::SyncCfg) -> R<u64> {
+    let c = st.conn.lock().unwrap();
+    let m = me_req(&c)?;
+    let v = share::gd_sync_cfg(&c, &m, cfg)?;
+    drop(c);
+    st.kick.store(true, Ordering::Relaxed);
+    Ok(v)
+}
+
+/// Máy Giám đốc phát bản tin ngay (dùng khi đặt chế độ thủ công, hoặc muốn gửi ngay).
+#[tauri::command]
+fn gd_publish_now(st: State<AppState>) -> R<Value> {
+    let mut c = st.conn.lock().unwrap();
+    let m = me_req(&c)?;
+    share::publish_now(&mut c, &m)
+}
+
+/// Máy Giám đốc gửi bản đầy đủ riêng cho một máy.
+#[tauri::command]
+fn gd_send_full(st: State<AppState>, serial: String) -> R<i64> {
+    let c = st.conn.lock().unwrap();
+    let m = me_req(&c)?;
+    let req = format!("gd-{}", share::now_ms());
+    share::send_full(&c, &m, &serial, &req, "Giám đốc gửi")
+}
+
+/// Máy nhân viên xin bản đầy đủ từ máy Giám đốc.
+#[tauri::command]
+fn staff_want_full(st: State<AppState>) -> R<()> {
+    let c = st.conn.lock().unwrap();
+    share::want_full(&c, "Người dùng máy này xin bản đầy đủ")?;
+    drop(c);
+    st.kick.store(true, Ordering::Relaxed);
+    Ok(())
+}
+
 /// Máy nhân viên không có key: chọn thư mục nhóm và nhập họ tên đúng như danh sách nhân sự.
 #[tauri::command]
 fn staff_join(st: State<AppState>, path: String, name: String) -> R<Lic> {
@@ -363,7 +402,7 @@ fn hello_confirm(st: State<AppState>, serial: String, ed_pub: String, ok: bool) 
     Ok(n)
 }
 
-/// Máy Giám đốc phát lệnh kích hoạt dài hạn (tối đa 30 ngày), ví dụ trước khi đi công tác.
+/// Máy Giám đốc phát lệnh kích hoạt dài hạn (tối đa 90 ngày), ví dụ trước khi đi công tác.
 #[tauri::command]
 fn act_issue(st: State<AppState>, days: u32) -> R<Option<i64>> {
     let c = st.conn.lock().unwrap();
@@ -500,7 +539,10 @@ fn start_sync_loop(app: AppHandle) {
             let every = {
                 let c = st.conn.lock().unwrap();
                 if !share::joined(&c) { continue; }
-                db::kv_get(&c, "share").ok().flatten().and_then(|s| serde_json::from_str::<Value>(&s).ok()).and_then(|v| v["every"].as_u64()).unwrap_or(2)
+                // Máy nhân viên đọc/gửi theo chu kỳ Giám đốc đặt; máy Giám đốc theo cài đặt của mình.
+                let staff = me_of(&c).map(|m| !m.is_gd()).unwrap_or(false);
+                if let (true, Some(t)) = (staff, share::team_now(&c)) { t.sync.every_min.max(1) as u64 } else {
+                db::kv_get(&c, "share").ok().flatten().and_then(|s| serde_json::from_str::<Value>(&s).ok()).and_then(|v| v["every"].as_u64()).unwrap_or(2) }
             };
             let kick = st.kick.swap(false, Ordering::Relaxed);
             if !kick && last.elapsed().as_secs() < every * 60 { continue; }
@@ -564,7 +606,7 @@ pub fn run() {
             save_file, read_file, file_store, file_read, file_path,
             send_telegram, send_email, set_tray, quit,
             share_status, share_probe, share_create, share_join, share_disconnect, share_settings, share_sync_now, sync_kick,
-            team_save, staff_join, hello_confirm, act_issue, team_wipe, team_republish, phieu_decide, field_log, docs_list, docs_inbox, docs_inbox_done, docs_root, ai_scan, ai_test
+            team_save, team_sync_cfg, gd_publish_now, gd_send_full, staff_want_full, staff_join, hello_confirm, act_issue, team_wipe, team_republish, phieu_decide, field_log, docs_list, docs_inbox, docs_inbox_done, docs_root, ai_scan, ai_test
         ])
         .run(tauri::generate_context!())
         .expect("không khởi động được Sổ Dự Án");

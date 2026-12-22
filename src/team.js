@@ -116,7 +116,7 @@ export async function afterSync(r, manual) {
   if (!r) { if (manual) toast('Chưa kết nối thư mục nhóm'); return; }
   if (r.error) { if (manual) toast('Không đồng bộ được: ' + r.error, 5000); return; }
   const p = r.pull || {};
-  const changed = (p.changed || 0) + (p.late || 0) + (p.accepted || []).length + (p.team_changed ? 1 : 0) + (p.hellos || 0) + (p.wiped ? 1 : 0);
+  const changed = (p.changed || 0) + (p.late || 0) + (p.accepted || []).length + (p.team_changed ? 1 : 0) + (p.hellos || 0) + (p.wiped ? 1 : 0) + (p.full ? 1 : 0) + (p.resent || 0) + ((p.errors || []).length ? 1 : 0);
   const before = S.lic?.role;
   if (changed || manual || r.lock) {
     const info = await api('app_info'); S.lic = info.license;
@@ -126,6 +126,7 @@ export async function afterSync(r, manual) {
   }
   if ((p.accepted || []).length) toast('Đã nhận vào nhóm: ' + p.accepted.join(', '), 5000);
   if (p.wiped) toast('Đã xóa dữ liệu theo lệnh của Giám đốc', 8000);
+  if (p.full) toast('Đã nhận bản đầy đủ từ máy Giám đốc, dữ liệu máy này đã cập nhật', 6000);
   if (isGD()) pendingNotice(false);
   if (p.late) toast(`Có ${p.late} thay đổi sửa muộn cần duyệt`, 5000);
   if (before && S.lic?.role && before !== S.lic.role) toast('Giám đốc đã đổi vai trò của bạn thành ' + ROLE_NAME[S.lic.role], 6000);
@@ -153,7 +154,11 @@ export function lockGate() {
 }
 const leaseWarn = () => { const u = S.share?.act?.until; if (isGD() || !joined() || !u) return ''; const left = (u - Date.now()) / 864e5;
   return left <= 2 ? `<div class="ro-banner">Lệnh kích hoạt còn <b>${Math.max(0, Math.ceil(left))} ngày</b> (đến ${fmtT(u)}). Máy sẽ tự khóa nếu không nhận được lệnh mới: kiểm tra Google Drive đang đồng bộ thư mục nhóm. <button class="btn sm" data-act="sync-now">Đồng bộ ngay</button></div>` : ''; };
-export const waitBanner = () => leaseWarn() + (S.share?.lock === 'wait' ? `<div class="ro-banner">Máy này đang <b>chờ Giám đốc xác nhận máy</b>. Khi máy Giám đốc mở phần mềm và bấm Xác nhận máy, máy này tải dữ liệu nhóm về. <button class="btn sm" data-act="sync-now">Đồng bộ ngay</button></div>` : '');
+const syncRed = () => { if (isGD() || !joined()) return ''; const my = S.share?.mine || {}; const lim = (S.share?.sync?.wait_min || 30) * 60000;
+  const red = (my.waiting || []).filter(w => Date.now() - w.since > lim).length;
+  if (!my.needFull?.req && !red) return '';
+  return `<div class="ro-banner" style="border-color:var(--bad);color:var(--bad)"><b>Lỗi đồng bộ:</b> ${my.needFull?.req ? 'dữ liệu trên máy đã cũ, đang chờ bản đầy đủ từ máy Giám đốc' : `thiếu ${red} gói dữ liệu, đã báo máy gửi gửi lại`}. Xem ở Chia sẻ & đồng bộ.</div>`; };
+export const waitBanner = () => syncRed() + leaseWarn() + (S.share?.lock === 'wait' ? `<div class="ro-banner">Máy này đang <b>chờ Giám đốc xác nhận máy</b>. Khi máy Giám đốc mở phần mềm và bấm Xác nhận máy, máy này tải dữ liệu nhóm về. <button class="btn sm" data-act="sync-now">Đồng bộ ngay</button></div>` : '');
 
 /* ================= Hướng dẫn Google Drive ================= */
 function guideHtml() {
@@ -214,14 +219,66 @@ V.dongbo = () => {
     <span>Nhóm</span><span>${esc(sh.team?.company || '')} · bản ${sh.team?.ver || ''}</span>
     <span>Tệp đính kèm chưa tải</span><span>${(sh.needFiles || []).length || 'Không'}</span>
     ${isGD() ? `<span>Máy phải đồng bộ ít nhất</span><span>${sh.team?.lease_days || 7} ngày một lần (đặt ở Bảng quyền)</span>` : ''}</div>
-    <div class="row" style="margin-top:12px;flex-wrap:wrap"><label class="row" style="gap:6px">Tự đồng bộ mỗi <input id="sync-every" type="number" min="1" max="120" value="${every}" style="width:70px"> phút</label><button class="btn sm" data-act="sync-every">Lưu</button>
+    <div class="row" style="margin-top:12px;flex-wrap:wrap">${isGD() ? `<label class="row" style="gap:6px">Máy này tự đồng bộ mỗi <input id="sync-every" type="number" min="1" max="120" value="${every}" style="width:70px"> phút</label><button class="btn sm" data-act="sync-every">Lưu</button>` : `<span class="muted">Theo cài đặt của Giám đốc: đọc và gửi mỗi ${sh.sync?.every_min || 2} phút, gói cũ hơn ${sh.sync?.keep_days || 7} ngày tự xóa.</span>`}
     <button class="btn sm" data-act="docs-open-root">Mở thư mục tài liệu</button>${isGD() ? '<button class="btn sm ghost-bad" data-act="share-disconnect">Ngắt kết nối</button>' : ''}</div></div></section>
   <section class="panel"><div class="panel-h"><h2>Điện thoại</h2></div><div class="panel-b">
     <p class="muted" style="margin-top:0">Điện thoại chỉ xem, cập nhật bằng tệp .sodaan xuất từ máy tính.</p>
     <div class="row"><button class="btn pri" data-act="sync-export">Xuất tệp cho điện thoại</button></div></div></section>
   </div>
+  ${isGD() ? syncCfgPanel() + healthPanel() : myHealthPanel()}
   ${isGD() ? membersPanel() : ''}`;
 };
+
+/* ================= Bản tin đồng bộ: cài đặt cho cả nhóm, tình trạng các máy ================= */
+const HST = { du: ['Đủ dữ liệu', 'good'], dang: ['Đang cập nhật', 'warn'], vang: ['Lâu chưa đọc', 'warn'], loi: ['Thiếu gói', 'bad'], cu: ['Dữ liệu cũ', 'bad'], lech: ['Lệch dữ liệu', 'bad'], chua: ['Chưa báo cáo', 'warn'] };
+export const healthBad = () => Object.values(S.share?.health || {}).filter(h => ['loi', 'cu', 'lech'].includes(h.st)).length;
+function syncCfgPanel() {
+  const c = S.share?.sync || {}; const auto = c.gd_auto !== false;
+  return `<section class="panel"><div class="panel-h"><h2>Cài đặt đồng bộ cho cả nhóm</h2><span class="muted">Máy Trưởng nhóm, Nhân viên không có cài đặt riêng: tự áp dụng khi nhận bản tin</span></div><div class="panel-b">
+    <div class="calc" style="grid-template-columns:auto 1fr;gap:10px 16px">
+      <span>Bản tin của máy Giám đốc</span><span class="row" style="gap:14px;flex-wrap:wrap"><label class="row" style="gap:6px"><input type="radio" name="sc-auto" value="1" ${auto ? 'checked' : ''}>Tự động (mặc định)</label><label class="row" style="gap:6px"><input type="radio" name="sc-auto" value="0" ${auto ? '' : 'checked'}>Thủ công: chỉ phát khi bấm nút</label>
+        <button class="btn sm pri" data-act="sc-publish">Phát bản tin ngay${!auto && S.share?.pending ? ` (${S.share.pending} thay đổi đang giữ)` : ''}</button></span>
+      <span>Máy nhân viên đọc và gửi mỗi</span><span><input id="sc-every" type="number" min="1" max="120" value="${c.every_min || 2}" style="width:70px"> phút</span>
+      <span>Gói đồng bộ tự xóa sau</span><span><input id="sc-keep" type="number" min="3" max="60" value="${c.keep_days || 7}" style="width:70px"> ngày <span class="muted">(máy nào cũ hơn thì nhận bản đầy đủ)</span></span>
+      <span>Báo lỗi khi tệp dữ liệu chưa về sau</span><span><input id="sc-wait" type="number" min="5" max="1440" value="${c.wait_min || 30}" style="width:70px"> phút <span class="muted">(kể từ lúc có tệp tín hiệu)</span></span>
+      <span>Máy báo dữ liệu cũ hoặc lệch</span><label class="row" style="gap:6px"><input type="checkbox" class="check" id="sc-full" ${c.auto_full !== false ? 'checked' : ''}>Tự gửi bản đầy đủ riêng cho máy đó</label>
+    </div>
+    <div class="row" style="margin-top:12px"><button class="btn pri" data-act="sc-save">Lưu cài đặt</button></div>
+    <p class="muted" style="margin-bottom:0">Mỗi gói gồm hai tệp: <b>tệp tín hiệu</b> (.tin, nhẹ, về trước) và <b>tệp dữ liệu</b> (.sdp). Máy nhận chỉ đọc khi có đủ hai tệp và mã kiểm tra khớp nhau; thiếu tệp, tệp cũ hoặc mất gói giữa chừng thì máy báo đỏ và yêu cầu máy gửi ghi lại.</p></div></section>`;
+}
+function healthPanel() {
+  const ms = (S.share?.members || []).filter(m => m.status === 'active' && m.bound); const H = S.share?.health || {};
+  if (!ms.length) return '';
+  return `<section class="panel"><div class="panel-h"><h2>Tình trạng dữ liệu các máy</h2>${healthBad() ? pill(healthBad() + ' máy cần xử lý', 'bad') : pill('Ổn định', 'good')}</div>
+  <div class="tbl-wrap"><table><thead><tr><th>Họ tên</th><th>Tình trạng</th><th>Chi tiết</th><th>Báo cáo lúc</th><th>Phiên bản</th><th></th></tr></thead><tbody>
+  ${ms.map(m => { const h = H[m.serial] || { st: 'chua', txt: 'Chưa có báo cáo' }; const [l, k] = HST[h.st] || [h.st, 'warn'];
+    return `<tr><td><b>${esc(m.name)}</b></td><td>${pill(l, k)}</td><td style="max-width:420px">${esc(h.txt || '')}${h.bad ? `<div class="wn">${h.bad} tệp hỏng hoặc sai chữ ký đã bỏ qua</div>` : ''}</td>
+      <td class="date">${h.at ? fmtT(h.at) : '—'}</td><td class="num">${esc(h.ver || '')}</td>
+      <td class="nowrap"><button class="btn sm" data-act="send-full" data-id="${m.serial}" title="Gửi toàn bộ dữ liệu người này được giao, chỉ máy này nhận">Gửi bản đầy đủ</button></td></tr>`; }).join('')}
+  </tbody></table></div></section>`;
+}
+function myHealthPanel() {
+  const my = S.share?.mine || {}; const wait = my.waiting || []; const lim = (S.share?.sync?.wait_min || 30) * 60000; const now = Date.now();
+  const red = wait.filter(w => now - w.since > lim);
+  const st = my.needFull?.req ? ['Dữ liệu cũ, đang chờ bản đầy đủ từ máy Giám đốc', 'bad'] : red.length ? [`Thiếu ${red.length} gói, đã báo máy gửi gửi lại`, 'bad'] : wait.length ? [`Đang chờ ${wait.length} gói tải về`, 'warn'] : ['Đủ dữ liệu đã nhận', 'good'];
+  return `<section class="panel"><div class="panel-h"><h2>Tình trạng dữ liệu máy này</h2>${pill(st[0], st[1])}</div><div class="panel-b">
+    ${my.needFull?.req ? `<div class="ro-banner" style="background:var(--bad-bg,#fde8e8)">${esc(my.needFull.why || '')}. Máy đã báo về máy Giám đốc lúc ${fmtT(my.needFull.at)}.</div>` : ''}
+    ${wait.length ? `<div class="tbl-wrap"><table><thead><tr><th>Gói</th><th>Của máy</th><th>Lý do</th><th>Từ lúc</th></tr></thead><tbody>${wait.map(w => `<tr class="${now - w.since > lim ? 'bad' : ''}"><td class="num">${w.seq}</td><td>${esc(w.who || w.s)}</td><td>${esc(w.why)}</td><td class="date">${fmtT(w.since)}</td></tr>`).join('')}</tbody></table></div>` : ''}
+    ${my.fullDone?.at ? `<p class="muted">Nhận bản đầy đủ gần nhất: ${fmtT(my.fullDone.at)} (${my.fullDone.n || 0} bản ghi${my.fullDone.removed ? `, gỡ ${my.fullDone.removed} bản ghi thừa` : ''}).</p>` : ''}
+    <div class="row"><button class="btn sm" data-act="want-full">Xin bản đầy đủ từ máy Giám đốc</button></div></div></section>`;
+}
+A['sc-save'] = async () => {
+  const cfg = { every_min: +($('#sc-every')?.value || 2), keep_days: +($('#sc-keep')?.value || 7), wait_min: +($('#sc-wait')?.value || 30),
+    gd_auto: document.querySelector('input[name="sc-auto"]:checked')?.value !== '0', auto_full: !!$('#sc-full')?.checked };
+  try { await api('team_sync_cfg', { cfg }); await load(); rerender(); toast('Đã lưu. Máy nhân viên áp dụng ở lần đồng bộ sau.', 4000); } catch (e) { toast(String(e), 5000); }
+};
+A['sc-publish'] = async el => { if (el) el.disabled = true;
+  try { const r = await api('gd_publish_now'); await load(); rerender(); toast(`Đã phát bản tin${r.sent ? `: ${r.sent} thay đổi` : ''}${r.fulls ? `, ${r.fulls} bản đầy đủ` : ''}`, 4000); } catch (e) { toast(String(e), 5000); }
+  if (el) el.disabled = false; };
+A['send-full'] = el => { const m = member(el.dataset.id); confirmBox('Gửi bản đầy đủ?', `Gửi toàn bộ dữ liệu <b>${esc(m?.name || '')}</b> được giao, mã hóa riêng cho máy này. Máy khác bỏ qua gói này.`, 'Gửi', async () => {
+  try { await api('gd_send_full', { serial: el.dataset.id }); await load(); rerender(); toast('Đã gửi bản đầy đủ. Máy nhận khi Drive đồng bộ xong.', 4000); } catch (e) { toast(String(e), 5000); } }, false); };
+A['want-full'] = async () => { try { await api('staff_want_full'); await load(); rerender(); toast('Đã báo máy Giám đốc gửi bản đầy đủ', 4000); } catch (e) { toast(String(e), 5000); } };
+document.addEventListener('change', e => { if (e.target.name === 'sc-auto') A['sc-save'](); });
 
 /* ================= Nhân sự, vai trò, dự án được giao (máy Giám đốc) ================= */
 const daNames = m => m.all_da !== false ? 'Mọi dự án' : ((m.projects || []).map(id => daById(id)?.ten || id).join(', ') || '(chưa giao dự án nào)');
@@ -248,7 +305,7 @@ function membersPanel() {
   <section class="panel"><div class="panel-h"><h2>Lệnh kích hoạt</h2></div><div class="panel-b">
     <p style="margin-top:0">Máy này tự phát lệnh kích hoạt mỗi ngày vào thư mục nhóm. Máy nhân viên chỉ mở được khi có lệnh còn hạn; mất kết nối thư mục quá hạn thì tự khóa.</p>
     <div class="calc"><span>Lệnh hiện hành</span><b>${act.until ? 'hiệu lực đến ' + fmtT(act.until) + (left !== null ? ` (còn ${left} ngày)` : '') : 'chưa phát'}</b><span>Phát lúc</span><span>${fmtT(act.issued)}</span></div>
-    <div class="row" style="margin-top:10px;flex-wrap:wrap">Đi công tác, không mở máy này nhiều ngày? <select id="act-days" aria-label="Số ngày">${[7, 14, 21, 30].map(n => `<option value="${n}">${n} ngày</option>`).join('')}</select><button class="btn sm" data-act="act-long">Phát lệnh dài hạn</button></div></div></section>
+    <div class="row" style="margin-top:10px;flex-wrap:wrap">Đi công tác, không mở máy này nhiều ngày? <select id="act-days" aria-label="Số ngày">${[7, 14, 21, 30, 45, 60, 90].map(n => `<option value="${n}">${n} ngày</option>`).join('')}</select> hoặc đến ngày <input type="date" id="act-date" aria-label="Đến ngày"><button class="btn sm" data-act="act-long">Phát lệnh dài hạn</button></div></div></section>
   ${dangerZone()}`;
 }
 const oldKeys = V.keys;
@@ -276,7 +333,9 @@ A['p-edit'] = el => { const m = member(el.dataset.id); formModal({ title: 'Sửa
 A['h-ok'] = async el => { try { const n = await api('hello_confirm', { serial: el.dataset.s, edPub: el.dataset.k, ok: true }); await load(); rerender(); toast(`Đã nhận máy của ${n} vào nhóm`, 5000); } catch (e) { toast(String(e), 5000); } };
 A['h-no'] = el => confirmBox('Từ chối máy này?', 'Máy này không vào được nhóm. Nếu đúng là nhân viên của bạn, họ cần cài lại phần mềm và gửi yêu cầu lại.', 'Từ chối', async () => {
   try { await api('hello_confirm', { serial: el.dataset.s, edPub: el.dataset.k, ok: false }); await load(); rerender(); toast('Đã từ chối'); } catch (e) { toast(String(e), 5000); } });
-A['act-long'] = async () => { const days = +($('#act-days')?.value || 7);
+A['act-long'] = async () => { const dt = $('#act-date')?.value; let days = +($('#act-days')?.value || 7);
+  if (dt) days = Math.ceil((new Date(dt + 'T23:59:59') - Date.now()) / 864e5);
+  if (!(days >= 1 && days <= 90)) { toast('Chọn từ 1 đến 90 ngày', 4000); return; }
   try { await api('act_issue', { days }); await load(); rerender(); toast(`Đã phát lệnh kích hoạt ${days} ngày. Máy nhân viên nhận khi Drive đồng bộ xong.`, 5000); } catch (e) { toast(String(e), 5000); } };
 document.addEventListener('change', async e => { if (e.target.id === 'auto-join') {
   try { await api('team_save', { edits: [], rights: null, leaseDays: null, autoJoin: e.target.checked }); await load(); rerender(); toast('Đã lưu'); } catch (x) { toast(String(x), 5000); } } });
@@ -317,19 +376,20 @@ A['republish'] = () => confirmBox('Gửi lại toàn bộ dữ liệu?', 'Máy n
 let lastNotice = -1;
 export async function pendingNotice(force) {
   if (!isGD() || !joined()) return;
-  const n = S.phieu.filter(p => p.status === 'cho').length; const h = (S.share?.helloWait || []).length;
-  const key = n * 1000 + h;
+  const n = S.phieu.filter(p => p.status === 'cho').length; const h = (S.share?.helloWait || []).length; const bad = healthBad();
+  const key = n * 1000000 + h * 1000 + bad;
   if (!force && key <= lastNotice) { lastNotice = key; return; }
   lastNotice = key;
-  if (!n && !h) return;
-  const lines = [n ? `${n} phiếu thay đổi chờ duyệt` : '', h ? `${h} máy mới xin vào nhóm` : ''].filter(Boolean);
+  if (!n && !h && !bad) return;
+  const lines = [n ? `${n} phiếu thay đổi chờ duyệt` : '', h ? `${h} máy mới xin vào nhóm` : '', bad ? `${bad} máy báo lỗi dữ liệu đồng bộ` : ''].filter(Boolean);
   try { const { isPermissionGranted, requestPermission, sendNotification } = await import('@tauri-apps/plugin-notification');
     if (await isPermissionGranted() || (await requestPermission()) === 'granted') sendNotification({ title: 'Sổ Dự Án: có tác vụ chờ duyệt', body: lines.join(', ') }); } catch { /* không có quyền thông báo */ }
   if (document.querySelector('#modal-root .modal')) { toast('Có tác vụ chờ duyệt: ' + lines.join(', '), 6000); return; }
   modal('Có tác vụ chờ duyệt', `<div class="note">${lines.map(esc).join('<br>')}</div><p class="muted">Dữ liệu nhân viên sửa chỉ vào sổ chính sau khi bạn duyệt.</p>`,
-    `<button class="btn" data-close="1">Để sau</button>${h ? '<button class="btn" data-act="go-keys">Xem máy mới</button>' : ''}${n ? '<button class="btn pri" data-act="go-duyet">Mở Duyệt thay đổi</button>' : ''}`);
+    `<button class="btn" data-close="1">Để sau</button>${bad ? '<button class="btn" data-act="go-dongbo">Xem tình trạng các máy</button>' : ''}${h ? '<button class="btn" data-act="go-keys">Xem máy mới</button>' : ''}${n ? '<button class="btn pri" data-act="go-duyet">Mở Duyệt thay đổi</button>' : ''}`);
 }
 A['go-duyet'] = () => { closeModal(); S.view = 'duyet'; rerender(); };
+A['go-dongbo'] = () => { closeModal(); S.view = 'dongbo'; rerender(); };
 A['go-keys'] = () => { closeModal(); S.view = 'keys'; rerender(); };
 
 document.addEventListener('change', async e => {
@@ -356,7 +416,7 @@ V.quyen = () => {
   <section class="panel"><div class="panel-h"><h2>Khóa sổ</h2><button class="btn sm pri" data-act="q-lock">+ Khóa sổ</button></div><div class="tbl-wrap"><table><thead><tr><th>Phạm vi</th><th>Ghi chú</th><th>Từ lúc</th><th></th></tr></thead><tbody>
   ${(R.locks || []).map((l, i) => `<tr><td>${esc(scName(l.scope))}</td><td>${esc(l.ten || '')}</td><td class="date">${fmtT(l.at)}</td><td><button class="btn sm" data-act="q-ldel" data-i="${i}">Mở khóa</button></td></tr>`).join('') || '<tr><td colspan="4" class="empty">Chưa khóa sổ dự án, gói thầu nào.</td></tr>'}
   </tbody></table></div><div class="panel-b muted">Sau thời điểm khóa sổ, nhân viên chỉ xem được. Máy nào sửa khi chưa nhận lệnh khóa (mất mạng) thì thay đổi về đây thành phiếu "sửa muộn" để bạn nhận hoặc hủy.</div></section>
-  <section class="panel"><div class="panel-h"><h2>Bảo vệ máy nhân viên</h2></div><div class="panel-b"><label class="row" style="gap:8px">Lệnh kích hoạt hằng ngày có hiệu lực <input type="number" min="1" max="30" data-q="lease" value="${R.lease}" style="width:80px"> ngày</label></div></section>`;
+  <section class="panel"><div class="panel-h"><h2>Bảo vệ máy nhân viên</h2></div><div class="panel-b"><label class="row" style="gap:8px">Lệnh kích hoạt hằng ngày có hiệu lực <input type="number" min="1" max="90" data-q="lease" value="${R.lease}" style="width:80px"> ngày</label></div></section>`;
 };
 document.addEventListener('change', e => {
   const q = e.target.dataset.q; if (!q || !RQ) return;

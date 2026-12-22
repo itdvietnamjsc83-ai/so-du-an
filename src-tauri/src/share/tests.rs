@@ -300,3 +300,161 @@ fn nhan_vien_vao_bang_ho_ten_kich_hoat_du_an_va_xoa_toan_nhom() {
     for m in [&gd, &nv, &nv2] { let _ = std::fs::remove_dir_all(&m.dir); }
     let _ = std::fs::remove_dir_all(&root);
 }
+
+/// Nhân viên vào nhóm bằng họ tên và được Giám đốc xác nhận máy.
+fn join(gd: &mut Machine, root: &Path, name: &str, all_da: bool, projects: &[&str]) -> Machine {
+    let serial = person(gd, name, "NV", all_da, projects);
+    let mut m = keyless(name);
+    m.me = staff_join_name(&mut m.c, root, name, "MAY-THU").unwrap();
+    sync(gd);
+    let w = kvj(&gd.c, "hello_wait");
+    let ed = w.as_array().unwrap().iter().find(|h| h["serial"] == json!(serial)).unwrap()["ed_pub"].as_str().unwrap().to_string();
+    gd_confirm(&gd.c, &gd.me, &serial, &ed, true).unwrap();
+    act_issue(&gd.c, &gd.me, None).unwrap();
+    sync(gd);
+    sync(&mut m);
+    assert_eq!(lock_state(&m.c, &m.me), "");
+    m
+}
+fn health(gd: &Machine, who: &Machine) -> (String, String) {
+    let h = kvj(&gd.c, "health");
+    let x = &h[&who.me.serial];
+    (x["st"].as_str().unwrap_or("").to_string(), x["txt"].as_str().unwrap_or("").to_string())
+}
+fn waiting(m: &Machine) -> i64 { m.c.query_row("SELECT COUNT(*) FROM waitq", [], |r| r.get(0)).unwrap() }
+fn age_waitq(m: &Machine) { m.c.execute("UPDATE waitq SET since = since - 3600000", []).unwrap(); }
+
+#[test]
+fn ban_tin_hai_tep_gui_lai_ban_day_du_va_cai_dat_tu_giam_doc() {
+    master();
+    let gd_key = license::issue_director(&[7u8; 32], "2030-01-01", "").unwrap();
+    let root = tmp("drive4");
+    let mut gd = machine("Dung", &gd_key);
+    local_apply(&mut gd.c, &gd.me, &[
+        ch("duAnList", "D1", json!({"id": "D1", "ten": "Trường A"})),
+        ch("duAnList", "D2", json!({"id": "D2", "ten": "Bệnh viện B"})),
+        ch("goiThau", "G1", json!({"id": "G1", "da": "D1", "ten": "Xây lắp A", "gt": 100})),
+        ch("goiThau", "G2", json!({"id": "G2", "da": "D2", "ten": "Xây lắp B"})),
+    ], false).unwrap();
+    gd_connect(&mut gd.c, &gd.me, &root, "ITD").unwrap();
+    let gdir = dir_may(&root, &gd.me.serial);
+    assert!(gdir.join("00000001.tin").exists() && gdir.join("00000001.sdp").exists() && gdir.join("muc.json").exists());
+    let mut lan = join(&mut gd, &root, "Lê Thị Lan", true, &[]);
+    let mut hung = join(&mut gd, &root, "Nguyễn Văn Hùng", false, &["D1"]);
+    assert_eq!(get(&lan, "goiThau", "G2")["ten"], "Xây lắp B");
+    assert!(get(&hung, "goiThau", "G2").is_null());
+
+    // Máy nhân viên báo tình trạng, máy Giám đốc so dấu vân tay: đủ dữ liệu.
+    sync(&mut lan); sync(&mut hung); sync(&mut gd);
+    assert_eq!(health(&gd, &lan).0, "du", "{:?}", health(&gd, &lan));
+    assert_eq!(health(&gd, &hung).0, "du", "{:?}", health(&gd, &hung));
+
+    // Tệp tín hiệu về trước, tệp dữ liệu chưa về: chờ, không đọc dở.
+    edit(&mut gd, "duAnList", "D1", "ten", json!("Trường A1"));
+    push(&gd.c, &gd.me).unwrap();
+    let seq: i64 = kv(&gd.c, "pkseq").unwrap().parse().unwrap();
+    let sdp = gdir.join(format!("{seq:08}.sdp"));
+    let keep = std::fs::read(&sdp).unwrap();
+    std::fs::remove_file(&sdp).unwrap();
+    sync(&mut lan);
+    assert_eq!(get(&lan, "duAnList", "D1")["ten"], "Trường A");
+    assert_eq!(waiting(&lan), 1);
+    // Tệp dữ liệu là bản cũ / khác: không khớp mã băm, vẫn chờ.
+    std::fs::write(&sdp, br#"{"v":2,"s":"x"}"#).unwrap();
+    sync(&mut lan);
+    assert_eq!(get(&lan, "duAnList", "D1")["ten"], "Trường A");
+    // Đủ hai tệp khớp nhau: đọc vào.
+    std::fs::write(&sdp, &keep).unwrap();
+    sync(&mut lan);
+    assert_eq!(get(&lan, "duAnList", "D1")["ten"], "Trường A1");
+    assert_eq!(waiting(&lan), 0);
+
+    // Gói ở giữa bị xóa mất cả hai tệp: gói sau vẫn đọc, gói mất được báo về và máy gửi ghi lại.
+    edit(&mut gd, "goiThau", "G1", "ten", json!("Xây lắp A2"));
+    push(&gd.c, &gd.me).unwrap();
+    let mid: i64 = kv(&gd.c, "pkseq").unwrap().parse().unwrap();
+    edit(&mut gd, "goiThau", "G1", "gt", json!(200));
+    push(&gd.c, &gd.me).unwrap();
+    for ext in ["tin", "sdp"] { std::fs::remove_file(gdir.join(format!("{mid:08}.{ext}"))).unwrap(); }
+    sync(&mut lan);
+    assert_eq!(get(&lan, "goiThau", "G1")["gt"], 200);
+    assert_eq!(get(&lan, "goiThau", "G1")["ten"], "Xây lắp A1".replace("A1", "A"));
+    assert_eq!(waiting(&lan), 1);
+    age_waitq(&lan);
+    let r = sync(&mut lan);
+    assert!(r.errors.iter().any(|x| x.contains("yêu cầu gửi lại")), "{:?}", r.errors);
+    let r = sync(&mut gd);
+    assert_eq!(r.resent, 1);
+    assert_eq!(health(&gd, &lan).0, "loi");
+    sync(&mut lan);
+    assert_eq!(get(&lan, "goiThau", "G1")["ten"], "Xây lắp A2");
+    assert_eq!(waiting(&lan), 0);
+
+    // Gói chỉ có dữ liệu dự án D2: máy Hùng (chỉ giao D1) đọc tệp tín hiệu là bỏ qua, không cần tệp dữ liệu.
+    edit(&mut gd, "goiThau", "G2", "ten", json!("Xây lắp B1"));
+    push(&gd.c, &gd.me).unwrap();
+    let s2: i64 = kv(&gd.c, "pkseq").unwrap().parse().unwrap();
+    let p2 = gdir.join(format!("{s2:08}.sdp"));
+    let k2 = std::fs::read(&p2).unwrap();
+    std::fs::remove_file(&p2).unwrap();
+    sync(&mut hung);
+    assert_eq!(waiting(&hung), 0);
+    sync(&mut lan);
+    assert_eq!(waiting(&lan), 1);
+    std::fs::write(&p2, &k2).unwrap();
+    sync(&mut lan);
+    assert_eq!(get(&lan, "goiThau", "G2")["ten"], "Xây lắp B1");
+
+    // Gói quá 7 ngày tự xóa (máy Giám đốc chỉ xóa gói của mình, luôn giữ gói mới nhất).
+    gd.c.execute("UPDATE sent SET at = at - 8 * 86400000", []).unwrap();
+    db::kv_set(&gd.c, "last_purge", "0").unwrap();
+    sync(&mut gd);
+    let left: Vec<_> = std::fs::read_dir(&gdir).unwrap().flatten().map(|x| x.file_name().to_string_lossy().to_string()).filter(|n| n.ends_with(".sdp")).collect();
+    assert_eq!(left.len(), 1, "{left:?}");
+
+    // Máy mới (hoặc nghỉ phép dài ngày): gói cũ đã xóa nên tự xin bản đầy đủ; máy Giám đốc gửi riêng cho máy đó.
+    let mut mai = join(&mut gd, &root, "Trần Thị Mai", true, &[]);
+    assert!(kvj(&mai.c, "need_full")["req"].is_string());
+    let before_lan: i64 = lan.c.query_row("SELECT COUNT(*) FROM flog", [], |r| r.get(0)).unwrap();
+    sync(&mut gd);
+    assert_eq!(health(&gd, &mai).0, "cu");
+    let r = sync(&mut mai);
+    assert!(r.full);
+    assert_eq!(get(&mai, "goiThau", "G1")["ten"], "Xây lắp A2");
+    assert_eq!(get(&mai, "goiThau", "G1")["gt"], 200);
+    assert_eq!(get(&mai, "goiThau", "G2")["ten"], "Xây lắp B1");
+    assert!(kvj(&mai.c, "need_full").is_null());
+    // Máy khác bỏ qua bản đầy đủ không gửi cho mình.
+    sync(&mut lan);
+    let after_lan: i64 = lan.c.query_row("SELECT COUNT(*) FROM flog", [], |r| r.get(0)).unwrap();
+    assert_eq!(before_lan, after_lan);
+    sync(&mut mai); sync(&mut lan); sync(&mut gd);
+    assert_eq!(health(&gd, &mai).0, "du", "{:?}", health(&gd, &mai));
+
+    // Dữ liệu trên máy nhân viên bị lệch (thừa bản ghi): máy Giám đốc phát hiện và gửi bản đầy đủ, máy nhân viên gỡ bản thừa.
+    db::put_raw(&lan.c, &db::Rec { coll: "duAnList".into(), id: "RAC".into(), data: json!({"id": "RAC", "ten": "rác"}), updated_at: String::new(), updated_by: String::new(), deleted: false }).unwrap();
+    lan.c.execute("INSERT INTO fclock(coll,id,f,t,m) VALUES('duAnList','RAC','ten',5,'khac')", []).unwrap();
+    sync(&mut lan); sync(&mut gd);
+    let (st, txt) = health(&gd, &lan);
+    assert_eq!(st, "lech", "{txt}");
+    assert!(txt.contains("thừa 1"), "{txt}");
+    sync(&mut lan);
+    assert!(get(&lan, "duAnList", "RAC").is_null());
+    sync(&mut lan); sync(&mut gd);
+    assert_eq!(health(&gd, &lan).0, "du", "{:?}", health(&gd, &lan));
+
+    // Cài đặt đồng bộ do Giám đốc đặt, máy nhân viên tự áp dụng; chế độ thủ công giữ bản tin đến khi bấm Phát ngay.
+    gd_sync_cfg(&gd.c, &gd.me, team::SyncCfg { every_min: 5, keep_days: 10, wait_min: 15, gd_auto: false, auto_full: true }).unwrap();
+    sync(&mut lan);
+    assert_eq!(team_now(&lan.c).unwrap().sync.every_min, 5);
+    edit(&mut gd, "duAnList", "D2", "ten", json!("Bệnh viện B2"));
+    let top0 = kv(&gd.c, "pkseq");
+    sync(&mut gd);
+    assert_eq!(kv(&gd.c, "pkseq"), top0);
+    sync(&mut lan);
+    assert_eq!(get(&lan, "duAnList", "D2")["ten"], "Bệnh viện B");
+    publish_now(&mut gd.c, &gd.me).unwrap();
+    sync(&mut lan);
+    assert_eq!(get(&lan, "duAnList", "D2")["ten"], "Bệnh viện B2");
+    let _ = (&mut hung, &mut mai);
+}
