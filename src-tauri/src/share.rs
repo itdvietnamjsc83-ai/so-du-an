@@ -289,7 +289,12 @@ fn rank(m: char) -> u8 { match m { 'n' => 3, 'd' => 2, _ => 1 } }
 /// Ghi thay đổi do người dùng máy này làm. Trường được "sửa ngay" thì áp luôn;
 /// trường cần duyệt thì gom vào một phiếu đề xuất gửi Giám đốc; trường không có quyền bị từ chối.
 /// `system`: dữ liệu phần mềm tự tạo (mẫu cài sẵn), ghi với đồng hồ 0 để mọi sửa thật đều thắng.
-pub fn local_apply(c: &mut Connection, me: &Me, changes: &[Change], system: bool) -> R<Outcome> {
+pub fn local_apply(c: &mut Connection, me: &Me, changes: &[Change], system: bool) -> R<Outcome> { local_apply_ex(c, me, changes, system, &Value::Null) }
+/// `reason`: {"lyDo": "...", "tep": ["files/..."]} do người sửa nhập (bắt buộc với máy nhân viên khi đã vào nhóm):
+/// ghi vào nhật ký và phiếu đề xuất; tệp đính kèm đi theo gói đồng bộ để máy Giám đốc mở xem trước khi duyệt.
+pub fn local_apply_ex(c: &mut Connection, me: &Me, changes: &[Change], system: bool, reason: &Value) -> R<Outcome> {
+    let ly_do = s(reason, "lyDo");
+    let tep: Vec<Value> = reason["tep"].as_array().cloned().unwrap_or_default().into_iter().filter(|x| x.as_str().map(|t| t.starts_with("files/") && !t.contains("..")).unwrap_or(false)).collect();
     let tx = c.transaction().map_err(e)?;
     let is_joined = joined(&tx);
     let role = eff_role(&tx, me);
@@ -338,7 +343,7 @@ pub fn local_apply(c: &mut Connection, me: &Me, changes: &[Change], system: bool
         }
         if deny { out.denied.push(lab); continue; }
         if !direct.is_empty() && (whole.is_none() || prop.is_empty()) {
-            let op = Op { c: format!("{}-{}", uuid::Uuid::new_v4().simple(), i), t, s: me.serial.clone(), by: me.name.clone(), r: role.clone(), coll: ch.coll.clone(), id: ch.id.clone(), f: direct.clone(), note: String::new() };
+            let op = Op { c: format!("{}-{}", uuid::Uuid::new_v4().simple(), i), t, s: me.serial.clone(), by: me.name.clone(), r: role.clone(), coll: ch.coll.clone(), id: ch.id.clone(), f: direct.clone(), note: ly_do.clone() };
             apply_op(&tx, &op, &me.serial, if system { "hệ thống" } else { "sửa" })?;
             if is_joined && !system { push_outbox(&tx, &op)?; }
             if !system {
@@ -363,8 +368,9 @@ pub fn local_apply(c: &mut Connection, me: &Me, changes: &[Change], system: bool
         let id = format!("PH{}", &uuid::Uuid::new_v4().simple().to_string()[..10]);
         let mut f = Map::new();
         for (k, v) in [("by", json!(me.serial)), ("ten", json!(me.name)), ("role", json!(role)), ("may", json!(me.machine)), ("at", json!(t)),
-            ("kind", json!("sua")), ("status", json!("cho")), ("items", Value::Array(items)), ("_del", json!(false)), ("id", json!(id))] { f.insert(k.into(), v); }
-        let op = Op { c: uuid::Uuid::new_v4().simple().to_string(), t, s: me.serial.clone(), by: me.name.clone(), r: role.clone(), coll: "phieu".into(), id: id.clone(), f, note: "đề xuất".into() };
+            ("kind", json!("sua")), ("status", json!("cho")), ("items", Value::Array(items)), ("_del", json!(false)), ("id", json!(id)),
+            ("lyDo", json!(ly_do)), ("tep", Value::Array(tep.clone()))] { f.insert(k.into(), v); }
+        let op = Op { c: uuid::Uuid::new_v4().simple().to_string(), t, s: me.serial.clone(), by: me.name.clone(), r: role.clone(), coll: "phieu".into(), id: id.clone(), f, note: if ly_do.is_empty() { "đề xuất".into() } else { ly_do.clone() } };
         apply_op(&tx, &op, &me.serial, "đề xuất")?;
         push_outbox(&tx, &op)?;
         out.phieu = Some(id);

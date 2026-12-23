@@ -145,8 +145,14 @@ export async function flush(opts = {}) {
     old.forEach((j, id) => { if (!seen.has(id)) { let l = id; try { l = label(JSON.parse(j)); } catch { } changes.push({ coll: c, id, data: null, label: String(l).slice(0, 120) }); } });
   });
   if (!changes.length) return 0;
+  // Máy nhân viên / trưởng nhóm đã vào nhóm: phải ghi lý do sửa (bắt buộc), kèm tài liệu (tùy chọn) để Giám đốc xét.
+  let reason = opts.reason || null;
+  if (!reason && !opts.system && S.share?.joined && S.lic?.role !== 'GD') {
+    reason = await askReason(changes);
+    if (!reason) { await load().catch(() => {}); window.dispatchEvent(new CustomEvent('sda-proposed', { detail: 'Đã hủy, chưa lưu thay đổi' })); return 0; }
+  }
   try {
-    const r = await api('db_apply', { changes, system: !!opts.system });
+    const r = await api('db_apply', { changes, system: !!opts.system, reason });
     if (r && (r.proposed || (r.denied || []).length)) {
       // Phần cần duyệt hoặc bị từ chối chưa vào dữ liệu: lấy lại dữ liệu thật để màn hình đúng.
       await load();
@@ -158,6 +164,38 @@ export async function flush(opts = {}) {
   }
   catch (e) { console.error(e); window.dispatchEvent(new CustomEvent('sda-error', { detail: String(e) })); await load().catch(() => {}); return 0; }
 }
+/** Hộp nhập lý do sửa + đính kèm tài liệu (máy nhân viên). Trả về {lyDo, tep[]} hoặc null nếu hủy. */
+function askReason(changes) {
+  return new Promise(resolve => {
+    const root = document.getElementById('modal-root'); if (!root) { resolve({ lyDo: 'Nhập liệu', tep: [] }); return; }
+    const tep = [];
+    const tom = changes.slice(0, 4).map(c => `<li>${esc(CN_LABEL[c.coll] || c.coll)}: <b>${esc(c.label)}</b>${c.data === null ? ' <span class="pill bad">xóa</span>' : ''}</li>`).join('') + (changes.length > 4 ? `<li class="muted">… và ${changes.length - 4} mục khác</li>` : '');
+    const draw = () => {
+      root.innerHTML = `<div class="overlay"><div class="modal" role="dialog" aria-modal="true" aria-label="Lý do sửa"><div class="modal-h"><h2>Lý do sửa (gửi Giám đốc duyệt)</h2></div><div class="modal-b">
+        <div class="note" style="margin-bottom:10px">Thay đổi sẽ gửi Giám đốc xem xét. Hãy ghi rõ vì sao sửa để Giám đốc biết có phù hợp không.<ul style="margin:6px 0 0 18px">${tom}</ul></div>
+        <label style="display:block;font-weight:600;margin-bottom:4px">Lý do sửa <span style="color:var(--bad)">*</span></label><textarea id="rs-lydo" rows="3" class="grow" style="width:100%" placeholder="VD: Theo biên bản nghiệm thu đợt 2 ngày 12/12, khối lượng thực tế tăng…"></textarea>
+        <label style="display:block;font-weight:600;margin:10px 0 4px">Tài liệu kèm theo (không bắt buộc) <span class="muted">— biên bản, công văn, ảnh… gửi kèm để Giám đốc kiểm tra</span></label>
+        <div class="row" style="flex-wrap:wrap;gap:6px">${tep.map((t, i) => `<span class="pill info">${esc(t.split(/[\\/]/).pop().replace(/^[0-9a-f]{8}-/, ''))} <a href="#" data-rs-rm="${i}" title="Bỏ">×</a></span>`).join('')}<button class="btn" id="rs-add" type="button">+ Chọn tệp</button></div>
+        <div id="rs-err" class="muted" style="color:var(--bad);margin-top:6px"></div></div>
+        <div class="modal-f"><button class="btn" id="rs-cancel">Hủy, không lưu</button><button class="btn pri" id="rs-ok">Gửi duyệt</button></div></div></div>`;
+      const ta = root.querySelector('#rs-lydo'); ta.value = draw.v || ''; setTimeout(() => ta.focus(), 30);
+      ta.oninput = () => { draw.v = ta.value; };
+      root.querySelector('#rs-cancel').onclick = () => { root.innerHTML = ''; resolve(null); };
+      root.querySelector('#rs-ok').onclick = () => { const v = ta.value.trim(); if (v.length < 3) { root.querySelector('#rs-err').textContent = 'Cần ghi lý do sửa'; ta.focus(); return; } root.innerHTML = ''; resolve({ lyDo: v, tep: [...tep] }); };
+      root.querySelectorAll('[data-rs-rm]').forEach(a => a.onclick = ev => { ev.preventDefault(); tep.splice(+a.dataset.rsRm, 1); draw(); });
+      root.querySelector('#rs-add').onclick = async () => {
+        try {
+          const { open } = await import('@tauri-apps/plugin-dialog');
+          const ps = await open({ multiple: true, title: 'Chọn tài liệu kèm theo' }); if (!ps) return;
+          for (const p of [].concat(ps)) { const rel = await api('file_store', { src: typeof p === 'string' ? p : p.path, name: String(typeof p === 'string' ? p : p.path).split(/[\\/]/).pop(), bytes: null }); tep.push(rel); }
+          draw();
+        } catch (e) { root.querySelector('#rs-err').textContent = 'Không thêm được tệp: ' + e; }
+      };
+    };
+    draw();
+  });
+}
+const CN_LABEL = { duAnList: 'Dự án', nhaThau: 'Nhà thầu', danhBa: 'Danh bạ', goiThau: 'Gói thầu / hợp đồng', nghiemThu: 'Nghiệm thu', thanhToan: 'Thanh toán', thuVien: 'Thư viện', congViec: 'Công việc', deXuat: 'Điều chỉnh tiến độ', bienBanMau: 'Mẫu biên bản', hop: 'Cuộc họp', caiDat: 'Cài đặt', banGiao: 'Bàn giao', taiLieu: 'Tài liệu' };
 export async function load() {
   const r = await api('db_load');
   COLLS.forEach(c => S[c] = r.colls[c] || []);

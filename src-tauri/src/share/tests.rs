@@ -73,13 +73,22 @@ fn nhieu_may_dong_bo_duyet_khoa_xoa() {
     assert_eq!((o.direct, o.proposed), (0, 1));
     assert_eq!(get(&tn, "congViec", "C1")["tt"], "Chưa");
     let ph = o.phieu.unwrap();
-    // Nhân viên sửa giá trị hợp đồng: cũng chỉ là đề xuất chờ duyệt.
-    let o = edit(&mut nv, "goiThau", "G1", "gt", json!(5));
+    // Nhân viên sửa giá trị hợp đồng kèm lý do + tài liệu: đề xuất chờ duyệt, lý do và tệp đi theo gói tới máy Giám đốc.
+    std::fs::create_dir_all(nv.dir.join("files")).unwrap();
+    std::fs::write(nv.dir.join("files/cd-pl1.pdf"), b"%PDF phu luc 1").unwrap();
+    let mut d = get(&nv, "goiThau", "G1"); d["gt"] = json!(5);
+    let o = local_apply_ex(&mut nv.c, &nv.me, &[ch("goiThau", "G1", d)], false,
+        &json!({"lyDo": "Theo phụ lục 01 ký ngày 10/12", "tep": ["files/cd-pl1.pdf", "../ngoai.txt"]})).unwrap();
     assert_eq!((o.direct, o.proposed, o.denied.len()), (0, 1, 0));
     assert_eq!(get(&nv, "goiThau", "G1")["gt"], 1000);
+    let ph_nv = o.phieu.clone().unwrap();
+    sync(&mut nv);
     sync(&mut tn);
     sync(&mut gd);
     assert_eq!(get(&gd, "phieu", &ph)["status"], "cho");
+    assert_eq!(get(&gd, "phieu", &ph_nv)["lyDo"], "Theo phụ lục 01 ký ngày 10/12");
+    assert_eq!(get(&gd, "phieu", &ph_nv)["tep"], json!(["files/cd-pl1.pdf"]));
+    assert_eq!(std::fs::read(gd.dir.join("files/cd-pl1.pdf")).unwrap(), b"%PDF phu luc 1");
     assert_eq!(decide(&mut gd.c, &gd.me, &ph, &[0], true, "ok").unwrap(), 1);
     sync(&mut gd);
     sync(&mut tn);

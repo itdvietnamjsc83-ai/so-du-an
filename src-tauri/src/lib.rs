@@ -104,12 +104,17 @@ fn db_load(st: State<AppState>) -> R<Value> {
 }
 
 #[tauri::command]
-fn db_apply(st: State<AppState>, changes: Vec<db::Change>, system: Option<bool>) -> R<share::Outcome> {
+fn db_apply(st: State<AppState>, changes: Vec<db::Change>, system: Option<bool>, reason: Option<Value>) -> R<share::Outcome> {
     let mut c = st.conn.lock().unwrap();
     let m = me_req(&c)?;
     let lk = share::lock_state(&c, &m);
     if !lk.is_empty() { return Err(match lk.as_str() { "wait" => "Máy này đang chờ Giám đốc nhận vào nhóm, chưa sửa được dữ liệu".into(), _ => "Máy này đang bị khóa".to_string() }); }
-    share::local_apply(&mut c, &m, &changes, system.unwrap_or(false))
+    // Máy nhân viên đã vào nhóm: mọi sửa phải có lý do để Giám đốc xét (trừ dữ liệu phần mềm tự tạo).
+    let reason = reason.unwrap_or(Value::Null);
+    if share::joined(&c) && !m.is_gd() && !system.unwrap_or(false) && reason["lyDo"].as_str().map(|x| x.trim().is_empty()).unwrap_or(true) {
+        return Err("Cần ghi lý do sửa để Giám đốc duyệt".into());
+    }
+    share::local_apply_ex(&mut c, &m, &changes, system.unwrap_or(false), &reason)
 }
 
 #[tauri::command]

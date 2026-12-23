@@ -466,7 +466,8 @@ function phieuCard(p, mine) {
   const picks = new Set(p.xuLy?.picks || []);
   return `<section class="panel" style="margin-bottom:12px"><div class="panel-h"><h2>${esc(p.ten || p.by)} <span class="muted" style="font-weight:400">${esc(ROLE_NAME[p.role] || '')} · ${fmtT(p.at)}</span></h2>
     <div class="row">${p.kind === 'late' ? pill('Sửa muộn', 'bad') : pill('Đề xuất', 'info')}${pill(st[0], st[1])}</div></div>
-    ${p.lyDo ? `<div class="panel-b note">${esc(p.lyDo)}</div>` : ''}
+    ${p.lyDo ? `<div class="panel-b note"><b>Lý do sửa:</b> ${esc(p.lyDo)}</div>` : (p.kind !== 'late' && p.status === 'cho' ? '<div class="panel-b note" style="color:var(--bad)">Không ghi lý do sửa (phiếu từ bản cũ)</div>' : '')}
+    ${(p.tep || []).length ? `<div class="panel-b row" style="flex-wrap:wrap;gap:6px"><span class="muted">Tài liệu kèm theo:</span>${p.tep.map(t => `<button class="btn sm" data-act="openfile" data-f="${esc(t)}">📎 ${esc(String(t).split(/[\\/]/).pop().replace(/^[0-9a-f]{8}-/, ''))}</button>`).join('')}</div>` : ''}
     <div class="tbl-wrap"><table><thead><tr>${open ? `<th><input type="checkbox" class="check" data-allof="pk-${p.id}" checked></th>` : '<th></th>'}<th>Mục</th><th>Trường</th><th>Hiện tại</th><th>Đề xuất</th></tr></thead><tbody>
     ${items.map((it, i) => `<tr><td>${open ? `<input type="checkbox" class="check" data-pk-${p.id}="${i}" checked>` : (p.status === 'cho' ? '' : (picks.has(i) ? '✓' : '✗'))}</td><td>${esc(CN[it.coll] || it.coll)}${it.moi ? ' <span class="pill info">mới</span>' : ''}<div class="muted">${esc(it.label)}</div></td><td>${esc(FL[it.f] || it.f)}</td><td>${showV(it.old, it.f)}</td><td><b>${showV(it.new, it.f)}</b></td></tr>`).join('')}
     </tbody></table></div>
