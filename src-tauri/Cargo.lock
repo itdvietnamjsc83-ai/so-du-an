@@ -3776,7 +3776,7 @@ dependencies = [
 
 [[package]]
 name = "so-du-an"
-version = "0.3.1"
+version = "0.3.2"
 dependencies = [
  "base64 0.22.1",
  "chacha20poly1305",
