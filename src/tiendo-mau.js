@@ -81,6 +81,8 @@ const iso = d => d.toISOString().slice(0, 10);
 const colL = n => { let s = ''; for (; n > 0; n = Math.floor((n - 1) / 26)) s = String.fromCharCode(65 + ((n - 1) % 26)) + s; return s; };
 const thin = { style: 'thin', color: { argb: 'FF9E9E9E' } };
 const box = { top: thin, left: thin, bottom: thin, right: thin };
+/** Dòng hướng dẫn riêng dưới tiêu đề: gộp ô, xuống dòng, không đè lên bảng. */
+const guide = (ws, r, text, ncols, h = 36) => { ws.mergeCells(r, 1, r, ncols); const c = ws.getCell(r, 1); c.value = text; c.font = { italic: true, color: { argb: 'FF595959' }, size: 10 }; c.alignment = { wrapText: true, vertical: 'top' }; c.fill = fill('FFF2F2F2'); ws.getRow(r).height = h; };
 const fill = argb => ({ type: 'pattern', pattern: 'solid', fgColor: { argb } });
 
 /**
@@ -144,7 +146,7 @@ export async function buildTienDo(o = {}) {
   const ti = wb.addWorksheet('Thông tin', { properties: { tabColor: { argb: 'FF1F4E79' } } });
   ti.columns = [{ width: 38 }, { width: 60 }, { width: 50 }];
   ti.getCell('A1').value = 'THÔNG TIN HỢP ĐỒNG VÀ BẢNG TIẾN ĐỘ'; ti.getCell('A1').font = { bold: true, size: 14 };
-  ti.getCell('A2').value = 'Cách điền: chỉ sửa ô vàng. Phần mềm đã điền sẵn thông tin hợp đồng; nhà thầu điền Người lập, Ngày lập, Căn cứ lập, Lịch làm việc. Các ô này tự hiện ở đầu trang Tiến độ.'; ti.getCell('A2').font = { italic: true, color: { argb: 'FF595959' } };
+  guide(ti, 2, 'Cách điền: chỉ sửa ô vàng. Phần mềm đã điền sẵn thông tin hợp đồng; nhà thầu điền Người lập, Ngày lập, Căn cứ lập, Lịch làm việc. Các ô này tự hiện ở đầu trang Tiến độ.', 3, 30);
   const infoRow = {};
   INFO.forEach(([k, l, g], i) => {
     const r = 4 + i; infoRow[k] = r;
@@ -293,42 +295,43 @@ export async function buildTienDo(o = {}) {
 
   /* ---- Trang Mốc & thanh toán ---- */
   if (sheets.has('moc')) {
-  const mc = wb.addWorksheet('Mốc & thanh toán', { properties: { tabColor: { argb: 'FF7030A0' } }, views: [{ state: 'frozen', ySplit: 3 }] });
+  const mc = wb.addWorksheet('Mốc & thanh toán', { properties: { tabColor: { argb: 'FF7030A0' } }, views: [{ state: 'frozen', ySplit: 4 }] });
   const MC = [['ma', 'Mã đợt *', 9], ['loai', 'Loại (Nghiệm thu / Thanh toán / Tạm ứng / Bàn giao)', 18], ['ten', 'Nội dung đợt *', 40], ['ngay', 'Ngày theo hợp đồng', 12, 'date'],
     ['dieuKien', 'Điều kiện (mã công việc phải hoàn thành)', 22], ['pct', '% giá trị hợp đồng', 9, 'pct'], ['tien', 'Giá trị (đ)', 15, 'money'], ['hoSo', 'Hồ sơ phải nộp', 30], ['ghiChu', 'Ghi chú', 20]];
   mc.getCell('A1').value = 'CÁC MỐC NGHIỆM THU, THANH TOÁN THEO HỢP ĐỒNG'; mc.getCell('A1').font = { bold: true, size: 13 };
-  mc.mergeCells('C1:I1'); mc.getCell('C1').value = 'Cách điền: mỗi dòng một đợt. Mã đợt NT01, TT01, TU01, BG01; ghi mã này vào cột "Đợt nghiệm thu / thanh toán" ở trang Tiến độ. Ví dụ: NT01 | Nghiệm thu | Nghiệm thu phần móng | 07/03/2027 | 1.1; 1.2'; mc.getCell('C1').font = { italic: true, color: { argb: 'FF595959' } }; mc.getCell('C1').alignment = { wrapText: true }; mc.getRow(1).height = 32;
-  MC.forEach(([k, l, w, t], i) => { mc.getColumn(i + 1).width = w; mc.getCell(2, i + 1).value = k; mc.getCell(2, i + 1).font = { size: 8, color: { argb: 'FF9E9E9E' } };
-    const c = mc.getCell(3, i + 1); c.value = l; c.font = { bold: true, color: { argb: 'FFFFFFFF' } }; c.fill = fill('FF7030A0'); c.alignment = { wrapText: true, vertical: 'middle' }; c.border = box;
+  guide(mc, 2, 'Cách điền: mỗi dòng một đợt. Mã đợt NT01, TT01, TU01, BG01; ghi mã này vào cột "Đợt nghiệm thu / thanh toán" ở trang Tiến độ. Ví dụ: NT01 | Nghiệm thu | Nghiệm thu phần móng | 07/03/2027 | 1.1; 1.2', 9);
+  MC.forEach(([k, l, w, t], i) => { mc.getColumn(i + 1).width = w; mc.getCell(3, i + 1).value = k; mc.getCell(3, i + 1).font = { size: 8, color: { argb: 'FF9E9E9E' } };
+    const c = mc.getCell(4, i + 1); c.value = l; c.font = { bold: true, color: { argb: 'FFFFFFFF' } }; c.fill = fill('FF7030A0'); c.alignment = { wrapText: true, vertical: 'middle' }; c.border = box;
     if (t === 'date') mc.getColumn(i + 1).numFmt = 'dd/mm/yyyy'; if (t === 'pct') mc.getColumn(i + 1).numFmt = '0.0%'; if (t === 'money') mc.getColumn(i + 1).numFmt = '#,##0'; });
-  mc.getRow(2).hidden = true; mc.getRow(3).height = 45;
-  (o.moc || []).forEach((m, i) => MC.forEach(([k, , , t], j) => { const c = mc.getCell(4 + i, j + 1); c.value = t === 'date' && m[k] ? toD(m[k]) : (m[k] ?? null); c.border = box; }));
-  for (let r = 4; r < 64; r++) mc.getCell(r, 2).dataValidation = { type: 'list', allowBlank: true, formulae: ['"Nghiệm thu,Thanh toán,Tạm ứng,Bàn giao"'] };
-  mc.pageSetup = { paperSize: 9, orientation: 'landscape', fitToPage: true, fitToWidth: 1, fitToHeight: 0, printTitlesRow: '3:3' };
+  mc.getRow(3).hidden = true; mc.getRow(4).height = 45;
+  (o.moc || []).forEach((m, i) => MC.forEach(([k, , , t], j) => { const c = mc.getCell(5 + i, j + 1); c.value = t === 'date' && m[k] ? toD(m[k]) : (m[k] ?? null); c.border = box; }));
+  for (let r = 5; r < 65; r++) mc.getCell(r, 2).dataValidation = { type: 'list', allowBlank: true, formulae: ['"Nghiệm thu,Thanh toán,Tạm ứng,Bàn giao"'] };
+  mc.pageSetup = { paperSize: 9, orientation: 'landscape', fitToPage: true, fitToWidth: 1, fitToHeight: 0, printTitlesRow: '4:4' };
   }
 
   /* ---- Trang Nguồn lực ---- */
   if (sheets.has('nguonluc')) {
   const nl = wb.addWorksheet('Nguồn lực', { properties: { tabColor: { argb: 'FF806000' } } });
   nl.getCell('A1').value = 'KẾ HOẠCH HUY ĐỘNG NHÂN LỰC, MÁY THIẾT BỊ (theo tháng)'; nl.getCell('A1').font = { bold: true, size: 13 };
-  nl.getCell('A2').value = 'Cách điền (tùy chọn): mỗi dòng một loại nhân lực hoặc máy; cột tháng ghi số lượng huy động bình quân. Ví dụ: Nhân lực | Công nhân xây dựng | người | 1.1; 1.2 | 25 | 30 | 30'; nl.getCell('A2').font = { italic: true, color: { argb: 'FF595959' } };
   const months = []; for (let d = new Date(Date.UTC(t0.getUTCFullYear(), t0.getUTCMonth(), 1)); d <= t1 && months.length < 60; d = new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth() + 1, 1))) months.push(d);
+  guide(nl, 2, 'Cách điền (tùy chọn): mỗi dòng một loại nhân lực hoặc máy; cột tháng ghi số lượng huy động bình quân. Ví dụ: Nhân lực | Công nhân xây dựng | người | 1.1; 1.2 | 25 | 30 | 30', 4 + Math.min(months.length, 12), 30);
   ['Loại (Nhân lực / Máy)', 'Tên, chức danh', 'Đơn vị', 'Mã công việc liên quan', ...months.map(m => `T${m.getUTCMonth() + 1}/${m.getUTCFullYear()}`)].forEach((h, i) => {
     const c = nl.getCell(3, i + 1); c.value = h; c.font = { bold: true, color: { argb: 'FFFFFFFF' } }; c.fill = fill('FF806000'); c.alignment = { wrapText: true, vertical: 'middle' }; c.border = box; nl.getColumn(i + 1).width = i < 4 ? [16, 30, 8, 14][i] : 8; });
   nl.getRow(3).height = 32;
   (o.nguonLuc || []).forEach((x, i) => [x.loai, x.ten, x.dv, x.ma, ...(x.thang || [])].forEach((v, j) => { const c = nl.getCell(4 + i, j + 1); c.value = v ?? null; c.border = box; }));
+  nl.pageSetup = { paperSize: 9, orientation: 'landscape', fitToPage: true, fitToWidth: 1, fitToHeight: 0, printTitlesRow: '3:3' };
   }
 
   /* ---- Trang Điều chỉnh ---- */
   if (sheets.has('dieuchinh')) {
   const dc = wb.addWorksheet('Điều chỉnh', { properties: { tabColor: { argb: 'FFC00000' } } });
   dc.getCell('A1').value = 'NHẬT KÝ ĐIỀU CHỈNH TIẾN ĐỘ'; dc.getCell('A1').font = { bold: true, size: 13 };
-  dc.mergeCells('C1:I1'); dc.getCell('C1').value = 'Cách điền: chỉ khi xin điều chỉnh tiến độ. Mỗi lần một dòng: căn cứ văn bản, lý do, nguyên nhân thuộc bên nào, mã việc ảnh hưởng, số ngày gia hạn, ngày hoàn thành mới. Sửa ngày ở trang Tiến độ rồi nhập vào phần mềm, phần mềm tạo phiếu chờ Giám đốc duyệt.'; dc.getCell('C1').font = { italic: true, color: { argb: 'FF595959' } }; dc.getCell('C1').alignment = { wrapText: true }; dc.getRow(1).height = 32;
+  guide(dc, 2, 'Cách điền: chỉ khi xin điều chỉnh tiến độ. Mỗi lần một dòng: căn cứ văn bản, lý do, nguyên nhân thuộc bên nào, mã việc ảnh hưởng, số ngày gia hạn, ngày hoàn thành mới. Sửa ngày ở trang Tiến độ rồi nhập vào phần mềm, phần mềm tạo phiếu chờ Giám đốc duyệt.', 9);
   const DC = [['lan', 'Lần', 6], ['ngay', 'Ngày', 12], ['canCu', 'Căn cứ (văn bản, số, ngày)', 30], ['lyDo', 'Lý do', 36], ['doAi', 'Nguyên nhân thuộc (Chủ đầu tư / Nhà thầu / Bất khả kháng / Khác)', 20],
     ['cv', 'Công việc ảnh hưởng (mã)', 18], ['soNgay', 'Số ngày gia hạn', 9], ['hoanThanhMoi', 'Ngày hoàn thành mới', 12], ['pheDuyet', 'Người phê duyệt', 18]];
-  DC.forEach(([k, l, w], i) => { dc.getColumn(i + 1).width = w; const c = dc.getCell(3, i + 1); c.value = l; c.font = { bold: true, color: { argb: 'FFFFFFFF' } }; c.fill = fill('FFC00000'); c.alignment = { wrapText: true, vertical: 'middle' }; c.border = box; dc.getCell(2, i + 1).value = k; });
-  dc.getRow(2).hidden = true; dc.getRow(3).height = 45;
-  (o.dieuChinh || []).forEach((x, i) => DC.forEach(([k], j) => { const c = dc.getCell(4 + i, j + 1); c.value = /ngay|hoanThanhMoi/.test(k) && x[k] ? toD(x[k]) : (x[k] ?? null); if (/ngay|hoanThanhMoi/.test(k)) c.numFmt = 'dd/mm/yyyy'; c.border = box; }));
+  DC.forEach(([k, l, w], i) => { dc.getColumn(i + 1).width = w; const c = dc.getCell(4, i + 1); c.value = l; c.font = { bold: true, color: { argb: 'FFFFFFFF' } }; c.fill = fill('FFC00000'); c.alignment = { wrapText: true, vertical: 'middle' }; c.border = box; dc.getCell(3, i + 1).value = k; dc.getCell(3, i + 1).font = { size: 8, color: { argb: 'FF9E9E9E' } }; });
+  dc.getRow(3).hidden = true; dc.getRow(4).height = 45;
+  (o.dieuChinh || []).forEach((x, i) => DC.forEach(([k], j) => { const c = dc.getCell(5 + i, j + 1); c.value = /ngay|hoanThanhMoi/.test(k) && x[k] ? toD(x[k]) : (x[k] ?? null); if (/ngay|hoanThanhMoi/.test(k)) c.numFmt = 'dd/mm/yyyy'; c.border = box; }));
   }
 
   /* ---- Danh mục cho ô chọn ---- */

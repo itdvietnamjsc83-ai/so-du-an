@@ -171,9 +171,9 @@ function readTienDo(wb) {
   });
   // Mốc & thanh toán (nếu có) để kiểm tra mã đợt.
   const moc = new Set(); const mw = wb.worksheets.find(w => norm(w.name).startsWith('mốc'));
-  if (mw) mw.eachRow((row, r) => { if (r >= 4) { const v = cell(row.getCell(1).value); if (v) moc.add(norm(v)); } });
+  if (mw) mw.eachRow((row, r) => { if (r >= 5) { const v = cell(row.getCell(1).value); if (v) moc.add(norm(v)); } });
   const dc = []; const dw = wb.worksheets.find(w => norm(w.name) === 'điều chỉnh');
-  if (dw) dw.eachRow((row, r) => { if (r >= 4) { const o = {}; ['lan', 'ngay', 'canCu', 'lyDo', 'doAi', 'cv', 'soNgay', 'hoanThanhMoi', 'pheDuyet'].forEach((k, j) => { const v = cell(row.getCell(j + 1).value); if (v !== null && v !== undefined && v !== '') o[k] = /ngay|hoanThanhMoi/.test(k) ? parseDate(v) : v; }); if (o.lyDo || o.canCu) dc.push(o); } });
+  if (dw) dw.eachRow((row, r) => { if (r >= 5) { const o = {}; ['lan', 'ngay', 'canCu', 'lyDo', 'doAi', 'cv', 'soNgay', 'hoanThanhMoi', 'pheDuyet'].forEach((k, j) => { const v = cell(row.getCell(j + 1).value); if (v !== null && v !== undefined && v !== '') o[k] = /ngay|hoanThanhMoi/.test(k) ? parseDate(v) : v; }); if (o.lyDo || o.canCu) dc.push(o); } });
   return { meta, rows, moc, dc };
 }
 
