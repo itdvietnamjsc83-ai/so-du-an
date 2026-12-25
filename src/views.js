@@ -49,6 +49,7 @@ export function renderSide() {
     ['thuvien', 'book', 'Thư viện công việc', true, 0, 'Danh mục'],
     ['tailieu', 'folder', 'Tài liệu & AI quét', true, 0, 'Danh mục'],
     ...HOOK.nav(),
+    ['luutru', 'book', 'Kho lưu trữ', S.duAnList.some(a => a.luuTru) || S.goiThau.some(g => g.qt?.chot) || (S.share?.joined ? S.share.isGD : S.lic?.role === 'GD'), 0, 'Dữ liệu'],
     ['nhacviec', 'bell', 'Nhắc việc & thông báo', true, 0, 'Dữ liệu'],
     ['dongbo', 'sync', 'Chia sẻ & đồng bộ', true, 0, 'Dữ liệu'],
     ['keys', 'key', S.share?.joined ? 'Nhân sự & máy' : 'Quản lý key', can('key'), 0, 'Dữ liệu'],
@@ -62,7 +63,7 @@ export function renderSide() {
     `<div class="side-foot"><span class="dot"></span>${HOOK.foot() || (last ? 'Chia sẻ gần nhất: ' + d(last.slice(0, 10)) : 'Chưa chia sẻ lần nào')}<br><span style="opacity:.7">Phiên bản ${esc(S.info?.version || '')}</span></div>`;
 }
 const navOn = k => S.view === k || (k === 'duan' && (S.view === 'duandetail' || S.view === 'goithau'));
-const NAMES = { tongquan: 'Tổng quan', duan: 'Dự án', viec: 'Việc cần làm', taichinh: 'Tài chính', nhathau: 'Nhà thầu & đơn vị', thuvien: 'Thư viện công việc', baocao: 'Báo cáo', nhacviec: 'Nhắc việc & thông báo', keys: 'Quản lý key', bienban: 'Biên bản mẫu', dongbo: 'Chia sẻ & đồng bộ', caidat: 'Cài đặt & nhật ký', tailieu: 'Tài liệu & AI quét', duyet: 'Duyệt thay đổi', quyen: 'Bảng quyền', nhatky: 'Nhật ký sửa', dexuatcuatoi: 'Đề xuất của tôi' };
+const NAMES = { tongquan: 'Tổng quan', duan: 'Dự án', viec: 'Việc cần làm', taichinh: 'Tài chính', nhathau: 'Nhà thầu & đơn vị', thuvien: 'Thư viện công việc', baocao: 'Báo cáo', nhacviec: 'Nhắc việc & thông báo', keys: 'Quản lý key', bienban: 'Biên bản mẫu', dongbo: 'Chia sẻ & đồng bộ', caidat: 'Cài đặt & nhật ký', tailieu: 'Tài liệu & AI quét', duyet: 'Duyệt thay đổi', quyen: 'Bảng quyền', nhatky: 'Nhật ký sửa', dexuatcuatoi: 'Đề xuất của tôi', luutru: 'Kho lưu trữ', dongda: 'Quyết toán và đóng dự án' };
 export function renderCrumbs() {
   const c = [];
   if (S.view === 'duandetail' || S.view === 'goithau') {
@@ -192,7 +193,8 @@ V.duandetail = () => {
   const tab = S.daTab || 'tiendo';
   const head = `<div class="head"><div><h1>${esc(a.ten)}</h1><p class="sub">${esc(a.cdt)} · ${d(a.bd)} – ${d(a.kt)}${a.tn ? ' · Trưởng nhóm ' + esc(a.tn) : ''}</p></div><div class="row">${pill(a.tt)}
     ${can('suaDA', a.id) ? `<button class="btn" data-act="da-edit" data-id="${a.id}">Sửa thông tin</button>` : ''}</div></div>${roBanner(a.id)}
-  <div class="tabs" role="tablist"><button class="tab ${tab === 'tiendo' ? 'on' : ''}" data-datab="tiendo" role="tab">Tiến độ dự án</button><button class="tab ${tab === 'goithau' ? 'on' : ''}" data-datab="goithau" role="tab">Gói thầu (${gts.length})</button><button class="tab ${tab === 'hop' ? 'on' : ''}" data-datab="hop" role="tab">Lịch họp</button></div>`;
+  <div class="tabs" role="tablist"><button class="tab ${tab === 'tiendo' ? 'on' : ''}" data-datab="tiendo" role="tab">Tiến độ dự án</button><button class="tab ${tab === 'goithau' ? 'on' : ''}" data-datab="goithau" role="tab">Gói thầu (${gts.length})</button><button class="tab ${tab === 'hop' ? 'on' : ''}" data-datab="hop" role="tab">Lịch họp</button>${(S.share?.joined ? S.share.isGD : S.lic?.role === 'GD') ? `<button class="tab" data-act="lt-mo" data-id="${a.id}" style="margin-left:auto">${a.luuTru ? 'Hồ sơ lưu trữ' : 'Quyết toán & đóng dự án'}</button>` : ''}</div>
+  ${a.luuTru ? '<div class="note" style="margin-bottom:12px">Dự án đã đóng và lưu trữ: chỉ xem. Giám đốc mở lại được ở Kho lưu trữ.</div>' : ''}`;
   if (tab === 'hop') {
     const hs = S.hop.filter(h => h.da === a.id).sort((x, y) => y.luc.localeCompare(x.luc));
     return head + `<section class="panel"><div class="panel-h"><h2>Lịch họp</h2>${can('themCV', a.id) ? `<button class="btn sm pri" data-act="hop-new">+ Thêm cuộc họp</button>` : ''}</div>

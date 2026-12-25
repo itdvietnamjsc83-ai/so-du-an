@@ -467,3 +467,69 @@ fn ban_tin_hai_tep_gui_lai_ban_day_du_va_cai_dat_tu_giam_doc() {
     assert_eq!(get(&lan, "duAnList", "D2")["ten"], "Bệnh viện B2");
     let _ = (&mut hung, &mut mai);
 }
+
+#[test]
+fn uy_quyen_truong_nhom_duyet_thay_giam_doc() {
+    master();
+    let gd_key = license::issue_director(&[7u8; 32], "2030-01-01", "").unwrap();
+    let (tn_key, tn_serial) = license::issue_sub(&gd_key, Role::TN, "2030-01-01", "").unwrap();
+    let (nv_key, _) = license::issue_sub(&gd_key, Role::NV, "2030-01-01", "").unwrap();
+    let root = tmp("drive-uq");
+    let mut gd = machine("Dung", &gd_key);
+    let mut tn = machine("Lan", &tn_key);
+    let mut nv = machine("Hung", &nv_key);
+    local_apply(&mut gd.c, &gd.me, &[
+        ch("duAnList", "D1", json!({"id": "D1", "ten": "Trường học A"})),
+        ch("duAnList", "D2", json!({"id": "D2", "ten": "Bệnh viện B"})),
+        ch("goiThau", "G1", json!({"id": "G1", "da": "D1", "ma": "XL02", "ten": "Xây lắp"})),
+        ch("goiThau", "G2", json!({"id": "G2", "da": "D2", "ma": "XL09", "ten": "Khác"})),
+        ch("congViec", "C1", json!({"id": "C1", "gt": "G1", "ten": "Đổ móng", "tt": "Đang làm"})),
+        ch("congViec", "C9", json!({"id": "C9", "gt": "G2", "ten": "Sơn", "tt": "Chưa"})),
+    ], false).unwrap();
+    assert_eq!(gd_connect(&mut gd.c, &gd.me, &root, "ITD").unwrap(), "created");
+    staff_connect(&mut tn.c, &tn.me, &root).unwrap();
+    staff_connect(&mut nv.c, &nv.me, &root).unwrap();
+    sync(&mut gd); sync(&mut tn); sync(&mut nv);
+    // Cả hai đều được giao cả hai dự án (mặc định all_da), Lan là TN.
+    gd_save(&gd.c, &gd.me, &[MemberEdit { serial: tn_serial.clone(), role: "TN".into(), status: "active".into(), eff_date: String::new(), ..Default::default() }], None, None, None).unwrap();
+    // Ủy quyền duyệt cho Lan trong dự án D1.
+    let mut rights = Rights::default();
+    rights.grants.push(Grant { who: tn_serial.clone(), scope: "D1".into(), data: "duyet".into(), lv: "n".into(), from: String::new(), to: String::new(), on: true });
+    gd_save(&gd.c, &gd.me, &[], Some(rights), None, None).unwrap();
+    sync(&mut gd); sync(&mut tn); sync(&mut nv);
+
+    // Nhân viên đề xuất sửa ở cả hai dự án.
+    let o1 = edit(&mut nv, "congViec", "C1", "tt", json!("Hoàn thành"));
+    let ph1 = o1.phieu.unwrap();
+    let o2 = edit(&mut nv, "congViec", "C9", "tt", json!("Đang làm"));
+    let ph2 = o2.phieu.unwrap();
+    sync(&mut nv); sync(&mut tn);
+
+    // Máy Lan nhận được phiếu D1; Lan không tự duyệt phiếu của mình và không duyệt được phiếu D2.
+    assert_eq!(data_of(&tn.c, "phieu", &ph1)["status"], "cho");
+    assert!(decide(&mut tn.c, &tn.me, &ph2, &[0], true, "").unwrap_err().contains("ủy quyền"));
+    let own = edit(&mut tn, "congViec", "C1", "ghiChu", json!("note")); // TN tạo phiếu của mình (nhóm tiendo mức d)
+    if let Some(own_ph) = own.phieu { assert!(decide(&mut tn.c, &tn.me, &own_ph, &[0], true, "").unwrap_err().contains("của mình")); }
+
+    // Lan duyệt phiếu D1 thay Giám đốc.
+    assert_eq!(decide(&mut tn.c, &tn.me, &ph1, &[0], true, "ok").unwrap(), 1);
+    assert_eq!(data_of(&tn.c, "congViec", "C1")["tt"], "Hoàn thành");
+    sync(&mut tn);
+    let r = sync(&mut gd);
+    assert_eq!(r.late, 0, "máy Giám đốc không được coi duyệt thay là sửa vượt quyền");
+    assert_eq!(data_of(&gd.c, "congViec", "C1")["tt"], "Hoàn thành");
+    assert_eq!(data_of(&gd.c, "phieu", &ph1)["status"], "dongy");
+    sync(&mut nv);
+    assert_eq!(data_of(&nv.c, "congViec", "C1")["tt"], "Hoàn thành");
+    assert_eq!(data_of(&nv.c, "phieu", &ph1)["status"], "dongy");
+    // Phiếu D2 vẫn chờ Giám đốc.
+    assert_eq!(data_of(&gd.c, "phieu", &ph2)["status"], "cho");
+    assert_eq!(decide(&mut gd.c, &gd.me, &ph2, &[0], true, "").unwrap(), 1);
+
+    // Máy không được ủy quyền (NV) không duyệt được gì.
+    let o3 = edit(&mut tn, "congViec", "C1", "tt", json!("Nghiệm thu"));
+    if let Some(p3) = o3.phieu {
+        sync(&mut tn); sync(&mut nv);
+        assert!(decide(&mut nv.c, &nv.me, &p3, &[0], true, "").is_err());
+    }
+}

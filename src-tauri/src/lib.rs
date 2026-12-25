@@ -170,6 +170,13 @@ fn license_check(key: String) -> R<Value> {
 }
 
 #[tauri::command]
+#[allow(non_snake_case)]
+fn luu_tru_docs(st: State<AppState>, daTen: String, dest: String) -> R<usize> {
+    let c = st.conn.lock().unwrap();
+    share::copy_docs(&c, &daTen, std::path::Path::new(&dest))
+}
+
+#[tauri::command]
 fn sync_export(st: State<AppState>, dest: String, projects: Vec<String>) -> R<usize> {
     let c = st.conn.lock().unwrap();
     let (name, role) = who(&c);
@@ -607,7 +614,7 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             app_info, db_load, db_apply, kv_set, changelog,
             license_activate, license_issue, license_issue_director, license_check,
-            sync_export, sync_preview, sync_apply, backup_now, backup_save, backup_info, backup_restore,
+            sync_export, luu_tru_docs, sync_preview, sync_apply, backup_now, backup_save, backup_info, backup_restore,
             save_file, read_file, file_store, file_read, file_path,
             send_telegram, send_email, set_tray, quit,
             share_status, share_probe, share_create, share_join, share_disconnect, share_settings, share_sync_now, sync_kick,

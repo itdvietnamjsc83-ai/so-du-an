@@ -13,6 +13,7 @@ import { V, renderSide, renderCrumbs, renderLic } from './views.js';
 import { A, calcNT, providerModal } from './actions.js';
 import './excelin.js';
 import './tiendo.js';
+import './luutru.js';
 import { DEV } from './developer.js';
 import * as BB from './bienban.js';
 import { start as startNotify } from './notify.js';

@@ -297,11 +297,12 @@ pub fn mode(team: &Team, serial: &str, role: &str, group: &str, sc: &Scope, t: i
     let locked = team.rights.locks.iter().any(|l| t >= l.at && !l.scope.is_empty() && (l.scope == sc.da || l.scope == sc.gt));
     let mut best: Option<(u8, char)> = None;
     for g in &team.rights.grants {
+        if g.data == "duyet" { continue; }
         if !g.on || !(g.data == group || g.data == "all") { continue; }
         if !g.from.is_empty() && g.from.as_str() > date { continue; }
         if !g.to.is_empty() && g.to.as_str() < date { continue; }
-        let who = if g.who == serial { 2 } else if g.who == role { 0 } else { continue };
-        let sco = if g.scope == "all" || g.scope.is_empty() { 0 } else if g.scope == sc.da { 1 } else { continue };
+        let who = if g.who == serial { 4 } else if g.who == role { 0 } else { continue };
+        let sco = if g.scope == "all" || g.scope.is_empty() { 0 } else if g.scope == sc.da { 1 } else if !sc.gt.is_empty() && g.scope == sc.gt { 2 } else { continue };
         let spec = who + sco + if g.data == group { 0 } else { 0 };
         let lv = g.lv.chars().next().unwrap_or('x');
         if best.map(|b| spec >= b.0).unwrap_or(true) { best = Some((spec, lv)); }
@@ -311,6 +312,27 @@ pub fn mode(team: &Team, serial: &str, role: &str, group: &str, sc: &Scope, t: i
             .or_else(|| default_rules().get(group).and_then(|r| r.get(role)).and_then(|s| s.chars().next())).unwrap_or('x')
     });
     if locked && m != 'h' { 'x' } else { m }
+}
+
+/// Người này được duyệt thay Giám đốc trong phạm vi `sc`? Giám đốc luôn được.
+/// Được khi có grant "duyet" (ủy quyền duyệt) hoặc grant "all" mức sửa ngay (toàn quyền) còn hiệu lực, đúng phạm vi.
+pub fn can_decide(team: &Team, serial: &str, role: &str, sc: &Scope, date: &str) -> bool {
+    if role == "GD" || serial == team.director { return true; }
+    team.rights.grants.iter().any(|g| g.on
+        && (g.data == "duyet" || (g.data == "all" && g.lv.starts_with('n')))
+        && (g.from.is_empty() || g.from.as_str() <= date)
+        && (g.to.is_empty() || g.to.as_str() >= date)
+        && (g.who == serial || g.who == role)
+        && (g.scope == "all" || g.scope.is_empty() || g.scope == sc.da || (!sc.gt.is_empty() && g.scope == sc.gt)))
+}
+
+/// Máy này đang có ủy quyền duyệt (bất kỳ phạm vi nào)?
+pub fn is_decider(team: &Team, serial: &str, role: &str, date: &str) -> bool {
+    role == "GD" || serial == team.director || team.rights.grants.iter().any(|g| g.on
+        && (g.data == "duyet" || (g.data == "all" && g.lv.starts_with('n')))
+        && (g.from.is_empty() || g.from.as_str() <= date)
+        && (g.to.is_empty() || g.to.as_str() >= date)
+        && (g.who == serial || g.who == role))
 }
 
 /// Vai trò thực của một người tại thời điểm t, theo danh sách phiên bản nhóm (cũ → mới).

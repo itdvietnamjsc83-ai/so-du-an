@@ -680,6 +680,18 @@ pub fn wipe(c: &Connection) -> R<()> {
     Ok(())
 }
 
+/// Phạm vi (dự án, gói thầu) của từng mục trong một phiếu đề xuất.
+fn phieu_scopes(c: &Connection, p: &Value) -> Vec<Scope> {
+    let mut v = vec![];
+    for it in p["items"].as_array().cloned().unwrap_or_default() {
+        let (coll, id) = (s(&it, "coll"), s(&it, "id"));
+        let mut d = data_of(c, &coll, &id);
+        if !d.is_object() { d = json!({}); }
+        v.push(scope_of(c, &coll, &id, &d));
+    }
+    v
+}
+
 enum Admit { Apply, Drop, Late(String) }
 
 fn admit(c: &Connection, me: &Me, hist: &[Team], op: &Op) -> Admit {
@@ -695,7 +707,22 @@ fn admit(c: &Connection, me: &Me, hist: &[Team], op: &Op) -> Admit {
         let cur = data_of(c, "phieu", &op.id);
         let by = op.f.get("by").and_then(|x| x.as_str()).map(String::from).unwrap_or_else(|| s(&cur, "by"));
         let st = op.f.get("status").and_then(|x| x.as_str()).unwrap_or("cho");
-        return if by == op.s && st == "cho" && (cur.is_null() || s(&cur, "status") == "cho") { Admit::Apply } else { Admit::Drop };
+        if by == op.s && st == "cho" && (cur.is_null() || s(&cur, "status") == "cho") { return Admit::Apply; }
+        // Người được Giám đốc ủy quyền duyệt chốt phiếu của người khác trong phạm vi được giao.
+        if st != "cho" && by != op.s {
+            let date = date_of(op.t);
+            if cur.is_null() {
+                // Phiếu chưa về tới máy này (gói đến lệch thứ tự): nhận nếu người gửi đang có ủy quyền duyệt;
+                // khi phiếu gốc về sau, trường status vẫn giữ bản mới hơn theo đồng hồ từng trường.
+                let ok = |tm: &team::Team| team::is_decider(tm, &op.s, &m.role, &date);
+                if ok(t) || hist.last().map(ok).unwrap_or(false) { return Admit::Apply; }
+            } else if s(&cur, "status") == "cho" {
+                let scs = phieu_scopes(c, &cur);
+                let ok = |tm: &team::Team| !scs.is_empty() && scs.iter().all(|sc| team::can_decide(tm, &op.s, &m.role, sc, &date));
+                if ok(t) || hist.last().map(ok).unwrap_or(false) { return Admit::Apply; }
+            }
+        }
+        return Admit::Drop;
     }
     // Chỉ máy Giám đốc xét lại quyền; máy khác tin bảng quyền của người gửi và chờ Giám đốc hủy nếu sai.
     if !me.is_gd() { return Admit::Apply; }
@@ -706,8 +733,9 @@ fn admit(c: &Connection, me: &Me, hist: &[Team], op: &Op) -> Admit {
     let sc = scope_of(c, &op.coll, &op.id, &d);
     let date = date_of(op.t);
     let md = |g: &str| team::mode(t, &op.s, &m.role, g, &sc, op.t, &date);
-    let ok = if op.f.get("_del") == Some(&Value::Bool(true)) { md("xoa") == 'n' }
-        else { op.f.keys().filter(|k| *k != "_del" && *k != "id").all(|k| md(team::group_of(&op.coll, k)) == 'n') || (!alive && op.f.len() <= 1) };
+    let cd = team::can_decide(t, &op.s, &m.role, &sc, &date) || hist.last().map(|tm| team::can_decide(tm, &op.s, &m.role, &sc, &date)).unwrap_or(false);
+    let ok = if op.f.get("_del") == Some(&Value::Bool(true)) { md("xoa") == 'n' || cd }
+        else { op.f.keys().filter(|k| *k != "_del" && *k != "id").all(|k| md(team::group_of(&op.coll, k)) == 'n') || (!alive && op.f.len() <= 1) || cd };
     if ok { Admit::Apply } else {
         let locked = t.rights.locks.iter().any(|l| op.t >= l.at && (l.scope == sc.da || l.scope == sc.gt));
         Admit::Late(if locked { "Sửa sau khi khóa sổ".into() } else if t.ver > 1 { "Sửa vượt quyền hiện hành (máy chưa nhận bảng quyền mới)".into() } else { "Sửa vượt quyền".into() })
@@ -1000,7 +1028,19 @@ pub fn publish_now(c: &mut Connection, me: &Me) -> R<Value> {
 /// Giám đốc quyết định một phiếu: đồng ý các dòng chọn (đưa vào dữ liệu, gửi mọi máy) hoặc hủy.
 /// Phiếu "sửa muộn" bị hủy thì ghi lại giá trị hiện tại để máy đã lỡ sửa quay về như cũ.
 pub fn decide(c: &mut Connection, me: &Me, id: &str, picks: &[usize], approve: bool, note: &str) -> R<usize> {
-    if !me.is_gd() { return Err("Chỉ Giám đốc duyệt phiếu".into()); }
+    let role = eff_role(c, me);
+    if !me.is_gd() {
+        // Trưởng nhóm chỉ duyệt được khi Giám đốc đã ủy quyền, đúng phạm vi, và không duyệt phiếu của chính mình.
+        let team = team_now(c).ok_or("Chưa có thông tin nhóm")?;
+        let p0 = data_of(c, "phieu", id);
+        if p0.is_null() { return Err("Không thấy phiếu".into()); }
+        if s(&p0, "by") == me.serial { return Err("Không tự duyệt phiếu của mình".into()); }
+        let date = team::today_str();
+        let scs = phieu_scopes(c, &p0);
+        if scs.is_empty() || !scs.iter().all(|sc| team::can_decide(&team, &me.serial, &role, sc, &date)) {
+            return Err("Bạn chưa được Giám đốc ủy quyền duyệt nội dung này".into());
+        }
+    }
     let tx = c.transaction().map_err(e)?;
     let p = data_of(&tx, "phieu", id);
     if p.is_null() { return Err("Không thấy phiếu".into()); }
@@ -1025,8 +1065,9 @@ pub fn decide(c: &mut Connection, me: &Me, id: &str, picks: &[usize], approve: b
     }
     let who = s(&p, "ten");
     for ((coll, rid), f) in by_rec {
-        let op = Op { c: uuid::Uuid::new_v4().simple().to_string(), t, s: me.serial.clone(), by: me.name.clone(), r: "GD".into(), coll, id: rid, f,
-            note: if approve { format!("Duyệt đề xuất của {who}") } else { format!("Hủy sửa của {who}") } };
+        let thay = if me.is_gd() { String::new() } else { " (duyệt thay Giám đốc)".to_string() };
+        let op = Op { c: uuid::Uuid::new_v4().simple().to_string(), t, s: me.serial.clone(), by: me.name.clone(), r: role.clone(), coll, id: rid, f,
+            note: if approve { format!("Duyệt đề xuất của {who}{thay}") } else { format!("Hủy sửa của {who}{thay}") } };
         apply_op(&tx, &op, &me.serial, if approve { "duyệt" } else { "hủy" })?;
         push_outbox(&tx, &op)?;
     }
@@ -1034,8 +1075,8 @@ pub fn decide(c: &mut Connection, me: &Me, id: &str, picks: &[usize], approve: b
     let st = if !approve { "tuchoi" } else if all { "dongy" } else if n == 0 { "tuchoi" } else { "motphan" };
     let mut f = Map::new();
     f.insert("status".into(), json!(st));
-    f.insert("xuLy".into(), json!({"by": me.name, "at": t, "note": note, "picks": picks}));
-    let op = Op { c: uuid::Uuid::new_v4().simple().to_string(), t, s: me.serial.clone(), by: me.name.clone(), r: "GD".into(), coll: "phieu".into(), id: id.into(), f, note: String::new() };
+    f.insert("xuLy".into(), json!({"by": if me.is_gd() { me.name.clone() } else { format!("{} (thay Giám đốc)", me.name) }, "at": t, "note": note, "picks": picks}));
+    let op = Op { c: uuid::Uuid::new_v4().simple().to_string(), t, s: me.serial.clone(), by: me.name.clone(), r: role.clone(), coll: "phieu".into(), id: id.into(), f, note: String::new() };
     apply_op(&tx, &op, &me.serial, "duyệt")?;
     push_outbox(&tx, &op)?;
     tx.commit().map_err(e)?;
@@ -1166,6 +1207,7 @@ pub fn status(c: &Connection, me: &Me) -> Value {
             "me": t.member(&me.serial)})),
         "members": members,
         "pending": pending, "phieuCho": phieu_cho, "mineCho": mine_cho,
+        "decider": t.as_ref().map(|tm| team::is_decider(tm, &me.serial, &eff_role(c, me), &team::today_str())).unwrap_or(false),
         "lastPull": kv(c, "last_pull"), "lastPush": kv(c, "last_push"), "needFiles": kvj(c, "need_files"),
         "groups": team::GROUPS.iter().map(|(k, l)| json!([k, l])).collect::<Vec<_>>(),
         "now": now_ms(),
@@ -1211,11 +1253,32 @@ pub fn visible(c: &Connection, me: &Me, colls: &mut Value) {
                     if let Some(o) = r.as_object_mut() { o.remove(&k); }
                 }
             }
-            if coll == "phieu" && s(&r, "by") != me.serial { drop = true; }
+            if coll == "phieu" && s(&r, "by") != me.serial {
+                let scs = phieu_scopes(c, &r);
+                if scs.is_empty() || !scs.iter().all(|sc| team::can_decide(&t, &me.serial, &role, sc, &date)) { drop = true; }
+            }
             if !drop { out.push(r); }
         }
         obj.insert(coll, Value::Array(out));
     }
+}
+
+/// Sao chép thư mục tài liệu của một dự án ra nơi lưu trữ do người dùng chọn.
+pub fn copy_docs(c: &Connection, da_ten: &str, dest: &Path) -> R<usize> {
+    let Some(root) = root(c) else { return Err("Máy chưa kết nối thư mục dùng chung, không có thư mục tài liệu".into()) };
+    let src = root.join("2_DuLieu").join(crate::docs::slug(da_ten));
+    if !src.is_dir() { return Err(format!("Chưa có thư mục tài liệu của dự án này ({})", src.display())); }
+    fn walk(src: &Path, dest: &Path, n: &mut usize) -> R<()> {
+        std::fs::create_dir_all(dest).map_err(e)?;
+        for en in std::fs::read_dir(src).map_err(e)?.flatten() {
+            let p = en.path(); let d = dest.join(en.file_name());
+            if p.is_dir() { walk(&p, &d, n)?; } else { std::fs::copy(&p, &d).map_err(e)?; *n += 1; }
+        }
+        Ok(())
+    }
+    let mut n = 0;
+    walk(&src, dest, &mut n)?;
+    Ok(n)
 }
 
 /// Nhật ký sửa theo trường (máy Giám đốc).

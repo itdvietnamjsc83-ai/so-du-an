@@ -37,7 +37,10 @@ export function teamNav() {
     ['quyen', 'key', 'Bảng quyền', true, 0, 'Nhóm'],
     ['nhatky', 'log', 'Nhật ký sửa', true, 0, 'Nhóm'],
   ];
-  return [['dexuatcuatoi', 'task', 'Đề xuất của tôi', true, S.phieu.filter(p => p.status === 'cho' && p.by === S.lic.serial).length, 'Nhóm']];
+  const nav = [];
+  if (sh.decider) nav.push(['duyet', 'task', 'Duyệt thay đổi', true, S.phieu.filter(p => p.status === 'cho' && p.by !== S.lic.serial).length, 'Nhóm']);
+  nav.push(['dexuatcuatoi', 'task', 'Đề xuất của tôi', true, S.phieu.filter(p => p.status === 'cho' && p.by === S.lic.serial).length, 'Nhóm']);
+  return nav;
 }
 export function syncFoot() {
   const sh = S.share; if (!joined()) return '';
@@ -127,7 +130,7 @@ export async function afterSync(r, manual) {
   if ((p.accepted || []).length) toast('Đã nhận vào nhóm: ' + p.accepted.join(', '), 5000);
   if (p.wiped) toast('Đã xóa dữ liệu theo lệnh của Giám đốc', 8000);
   if (p.full) toast('Đã nhận bản đầy đủ từ máy Giám đốc, dữ liệu máy này đã cập nhật', 6000);
-  if (isGD()) pendingNotice(false);
+  if (isGD() || S.share?.decider) pendingNotice(false);
   if (p.late) toast(`Có ${p.late} thay đổi sửa muộn cần duyệt`, 5000);
   if (before && S.lic?.role && before !== S.lic.role) toast('Giám đốc đã đổi vai trò của bạn thành ' + ROLE_NAME[S.lic.role], 6000);
   if (manual) toast(`Đã đồng bộ${r.sent ? `, gửi ${r.sent}` : ''}${p.changed ? `, nhận ${p.changed}` : ''} thay đổi`);
@@ -375,8 +378,9 @@ A['republish'] = () => confirmBox('Gửi lại toàn bộ dữ liệu?', 'Máy n
 /* ================= Thông báo có tác vụ chờ duyệt (máy Giám đốc) ================= */
 let lastNotice = -1;
 export async function pendingNotice(force) {
-  if (!isGD() || !joined()) return;
-  const n = S.phieu.filter(p => p.status === 'cho').length; const h = (S.share?.helloWait || []).length; const bad = healthBad();
+  if ((!isGD() && !S.share?.decider) || !joined()) return;
+  const n = S.phieu.filter(p => p.status === 'cho' && (isGD() || p.by !== S.lic.serial)).length;
+  const h = isGD() ? (S.share?.helloWait || []).length : 0; const bad = isGD() ? healthBad() : 0;
   const key = n * 1000000 + h * 1000 + bad;
   if (!force && key <= lastNotice) { lastNotice = key; return; }
   lastNotice = key;
@@ -406,16 +410,24 @@ V.quyen = () => {
   const whoName = w => w === 'TN' ? 'Mọi Trưởng nhóm' : w === 'NV' ? 'Mọi Nhân viên' : (member(w)?.name || w);
   const scName = s => !s || s === 'all' ? 'Mọi dự án' : (daById(s)?.ten || gtById(s)?.ma || s);
   const dataName = k => k === 'all' ? 'Mọi dữ liệu' : (groups.find(g => g[0] === k)?.[1] || k);
-  return `<div class="head"><div><h1>Bảng quyền</h1><p class="sub">Quyết định mỗi vai trò, mỗi người được sửa gì. Bảng này đi kèm gói đồng bộ; máy nhân viên đổi theo ở lần đồng bộ sau.</p></div><div class="row"><button class="btn" data-act="q-reset">Bỏ thay đổi</button><button class="btn pri" data-act="q-save">Lưu và gửi đi</button></div></div>
-  <section class="panel"><div class="panel-h"><h2>Quyền mặc định theo vai trò</h2></div><div class="tbl-wrap"><table><thead><tr><th>Dữ liệu</th><th>Trưởng nhóm</th><th>Nhân viên</th></tr></thead><tbody>
+  const num = (i, c) => `<span style="display:inline-flex;width:24px;height:24px;border-radius:50%;background:${c};color:#fff;align-items:center;justify-content:center;font-weight:700;font-size:13px;margin-right:8px">${i}</span>`;
+  const gRow = (g, i) => `<tr><td>${esc(whoName(g.who))}</td><td>${esc(scName(g.scope))}</td>${g.data === 'duyet' ? '' : `<td>${esc(dataName(g.data))}</td><td>${pill(LV[g.lv] || g.lv, LVC[g.lv])}</td>`}<td class="date">${!g.from && !g.to ? 'Vĩnh viễn – đến khi đóng dự án' : `${g.from ? d(g.from) : '…'} → ${g.to ? d(g.to) : 'không hạn'}`}</td><td><input type="checkbox" class="check" data-q="g.${i}.on" ${g.on !== false ? 'checked' : ''}></td><td><button class="btn sm ghost-bad" data-act="q-gdel" data-i="${i}">Bỏ</button></td></tr>`;
+  const duyetG = (R.grants || []).map((g, i) => [g, i]).filter(([g]) => g.data === 'duyet');
+  const khacG = (R.grants || []).map((g, i) => [g, i]).filter(([g]) => g.data !== 'duyet');
+  return `<div class="head"><div><h1>Bảng quyền</h1><p class="sub">Giám đốc nắm toàn quyền. Mọi quyền của các máy khác do Giám đốc cấp tại đây, chia thành 4 nhóm. Bảng đi kèm gói đồng bộ, các máy đổi theo ở lần đồng bộ sau.</p></div><div class="row"><button class="btn" data-act="q-reset">Bỏ thay đổi</button><button class="btn pri" data-act="q-save">Lưu và gửi đi</button></div></div>
+  <div class="note" style="margin-bottom:12px"><b>Nguyên tắc áp dụng:</b> quyền cấp riêng (mục 2, 3) thắng quyền nền theo vai trò (mục 1) · cấp cho một người thắng cấp cho cả vai trò · hết thời hạn hoặc đóng dự án thì tự quay về quyền nền · Khóa sổ (mục 4) chặn mọi sửa đổi, kể cả người có toàn quyền.</div>
+  <section class="panel"><div class="panel-h"><h2>${num(1, '#1c2433')}Quyền nền theo vai trò</h2></div><div class="panel-b muted" style="padding-top:0">Áp dụng cho mọi máy chưa được cấp quyền riêng. Mặc định: mọi sửa đổi của Trưởng nhóm và Nhân viên đều gửi Giám đốc duyệt.</div><div class="tbl-wrap"><table><thead><tr><th>Nhóm dữ liệu</th><th>Trưởng nhóm</th><th>Nhân viên</th></tr></thead><tbody>
   ${groups.map(([k, l]) => `<tr><td>${esc(l)}</td><td>${lvSel(`r.${k}.TN`, R.rules?.[k]?.TN || 'x')}</td><td>${lvSel(`r.${k}.NV`, R.rules?.[k]?.NV || 'x')}</td></tr>`).join('')}
-  </tbody></table></div><div class="panel-b muted">Sửa ngay: vào dữ liệu luôn, gửi các máy. Gửi duyệt: thành phiếu ở mục Duyệt thay đổi. Chỉ xem: thấy nhưng không có nút sửa. Ẩn: máy đó không thấy phần dữ liệu này.</div></section>
-  <section class="panel"><div class="panel-h"><h2>Cấp quyền riêng</h2><button class="btn sm pri" data-act="q-grant">+ Cấp quyền</button></div><div class="tbl-wrap"><table><thead><tr><th>Cho ai</th><th>Phạm vi</th><th>Dữ liệu</th><th>Mức</th><th>Thời hạn</th><th>Bật</th><th></th></tr></thead><tbody>
-  ${(R.grants || []).map((g, i) => `<tr><td>${esc(whoName(g.who))}</td><td>${esc(scName(g.scope))}</td><td>${esc(dataName(g.data))}</td><td>${pill(LV[g.lv] || g.lv, LVC[g.lv])}</td><td class="date">${g.from ? d(g.from) : '…'} → ${g.to ? d(g.to) : 'không hạn'}</td><td><input type="checkbox" class="check" data-q="g.${i}.on" ${g.on !== false ? 'checked' : ''}></td><td><button class="btn sm ghost-bad" data-act="q-gdel" data-i="${i}">Bỏ</button></td></tr>`).join('') || '<tr><td colspan="7" class="empty">Chưa cấp quyền riêng. Ví dụ: cho Hùng sửa ngay tiến độ dự án A đến hết tháng.</td></tr>'}
-  </tbody></table></div><div class="panel-b muted">Quyền riêng của một người thắng quyền theo vai trò; quyền trong một dự án thắng quyền mọi dự án.</div></section>
-  <section class="panel"><div class="panel-h"><h2>Khóa sổ</h2><button class="btn sm pri" data-act="q-lock">+ Khóa sổ</button></div><div class="tbl-wrap"><table><thead><tr><th>Phạm vi</th><th>Ghi chú</th><th>Từ lúc</th><th></th></tr></thead><tbody>
+  </tbody></table></div><div class="panel-b muted">Sửa ngay: vào dữ liệu luôn, gửi các máy. Gửi duyệt: thành phiếu ở mục Duyệt thay đổi. Chỉ xem: thấy nhưng không có nút sửa. Ẩn: máy đó không thấy và không nhận phần dữ liệu này.</div></section>
+  <section class="panel" style="border:2px solid var(--accent)"><div class="panel-h"><h2>${num(2, 'var(--accent)')}Ủy quyền duyệt thay Giám đốc</h2><button class="btn sm pri" data-act="q-grant" data-loai="duyet">+ Ủy quyền duyệt</button></div><div class="panel-b muted" style="padding-top:0">Trưởng nhóm được chọn sẽ nhận thông báo và duyệt các thay đổi nhân viên gửi lên, trong phạm vi được giao. Giám đốc vẫn thấy mọi phiếu và duyệt được trước.</div><div class="tbl-wrap"><table><thead><tr><th>Trưởng nhóm</th><th>Phạm vi duyệt</th><th>Thời hạn</th><th>Đang áp dụng</th><th></th></tr></thead><tbody>
+  ${duyetG.map(([g, i]) => gRow(g, i)).join('') || '<tr><td colspan="5" class="empty">Chưa ủy quyền cho ai. Ví dụ: cho Trưởng nhóm Lan duyệt thay bạn trong dự án A khi bạn đi công tác.</td></tr>'}
+  </tbody></table></div></section>
+  <section class="panel"><div class="panel-h"><h2>${num(3, 'var(--good)')}Toàn quyền tạm thời và quyền riêng khác</h2><button class="btn sm" data-act="q-grant" data-loai="toan">+ Cấp quyền</button></div><div class="panel-b muted" style="padding-top:0">Dùng khi Giám đốc đi vắng: người được cấp "Mọi dữ liệu · Sửa ngay" sửa thẳng vào sổ, không qua duyệt, trong phạm vi và thời hạn đã định. Mọi sửa đổi vẫn ghi đầy đủ vào Nhật ký sửa.</div><div class="tbl-wrap"><table><thead><tr><th>Cấp cho</th><th>Phạm vi</th><th>Dữ liệu</th><th>Mức</th><th>Thời hạn</th><th>Đang áp dụng</th><th></th></tr></thead><tbody>
+  ${khacG.map(([g, i]) => gRow(g, i)).join('') || '<tr><td colspan="7" class="empty">Chưa cấp quyền riêng. Ví dụ: cho Hùng toàn quyền dự án A từ 24/12 đến 05/01 khi bạn đi công tác.</td></tr>'}
+  </tbody></table></div></section>
+  <section class="panel"><div class="panel-h"><h2>${num(4, 'var(--bad)')}Khóa sổ</h2><button class="btn sm" data-act="q-lock">+ Khóa sổ</button></div><div class="panel-b muted" style="padding-top:0">Từ thời điểm khóa, không máy nào sửa được dữ liệu trong phạm vi khóa, kể cả người có toàn quyền. Máy nào sửa khi chưa nhận lệnh khóa (mất mạng) thì thay đổi về đây thành phiếu "Sửa muộn" chờ Giám đốc.</div><div class="tbl-wrap"><table><thead><tr><th>Phạm vi</th><th>Ghi chú</th><th>Khóa từ</th><th></th></tr></thead><tbody>
   ${(R.locks || []).map((l, i) => `<tr><td>${esc(scName(l.scope))}</td><td>${esc(l.ten || '')}</td><td class="date">${fmtT(l.at)}</td><td><button class="btn sm" data-act="q-ldel" data-i="${i}">Mở khóa</button></td></tr>`).join('') || '<tr><td colspan="4" class="empty">Chưa khóa sổ dự án, gói thầu nào.</td></tr>'}
-  </tbody></table></div><div class="panel-b muted">Sau thời điểm khóa sổ, nhân viên chỉ xem được. Máy nào sửa khi chưa nhận lệnh khóa (mất mạng) thì thay đổi về đây thành phiếu "sửa muộn" để bạn nhận hoặc hủy.</div></section>
+  </tbody></table></div></section>
   <section class="panel"><div class="panel-h"><h2>Bảo vệ máy nhân viên</h2></div><div class="panel-b"><label class="row" style="gap:8px">Lệnh kích hoạt hằng ngày có hiệu lực <input type="number" min="1" max="90" data-q="lease" value="${R.lease}" style="width:80px"> ngày</label></div></section>`;
 };
 document.addEventListener('change', e => {
@@ -432,15 +444,61 @@ A['q-save'] = async () => { const R = rightsDraft();
   catch (e) { toast(String(e), 5000); } };
 A['q-gdel'] = el => { rightsDraft().grants.splice(+el.dataset.i, 1); rerender(); };
 A['q-ldel'] = el => { rightsDraft().locks.splice(+el.dataset.i, 1); rerender(); };
-A['q-grant'] = () => {
-  const ms = (S.share.members || []).filter(m => m.status !== 'off');
-  formModal({ title: 'Cấp quyền riêng', fields: [
-    { k: 'who', label: 'Cho ai', type: 'select', opts: [...ms.map(m => [m.serial, m.name + ' (' + ROLE_NAME[m.role] + ')']), ['TN', 'Mọi Trưởng nhóm'], ['NV', 'Mọi Nhân viên']], half: 1 },
-    { k: 'scope', label: 'Phạm vi', type: 'select', opts: [['all', 'Mọi dự án'], ...S.duAnList.map(a => [a.id, a.ten])], half: 1 },
-    { k: 'data', label: 'Dữ liệu', type: 'select', opts: [['all', 'Mọi dữ liệu (toàn quyền)'], ...(S.share.groups || [])], half: 1 },
-    { k: 'lv', label: 'Mức', type: 'select', opts: Object.entries(LV), value: 'n', half: 1 },
-    { k: 'from', label: 'Từ ngày (để trống: ngay)', type: 'date', half: 1 }, { k: 'to', label: 'Đến ngày (để trống: không hạn)', type: 'date', half: 1 }],
-    ok: 'Thêm', onSave: v => { rightsDraft().grants.push({ ...v, on: true }); rerender(); toast('Đã thêm. Bấm Lưu và gửi đi để áp dụng.'); } });
+/* Hộp Cấp quyền 4 bước, có câu tóm tắt tiếng Việt (giao diện Dũng duyệt 25/12). */
+let QW = null;
+A['q-grant'] = el => { QW = { loai: el?.dataset?.loai || 'duyet', who: '', scope: 'da', da: S.duAnList.filter(a => !a.luuTru)[0]?.id || '', gt: S.goiThau[0]?.id || '', data: 'tiendo', lv: 'n', han: 'vinh', from: today(), to: '' }; qwDraw(); };
+function qwDraw() {
+  const w = QW; const ms = (S.share.members || []).filter(m => m.status !== 'off');
+  const whoOpts = [...ms.filter(m => w.loai !== 'duyet' || m.role === 'TN').map(m => [m.serial, m.name + ' – ' + ROLE_NAME[m.role] + (m.machine ? ' (máy ' + m.machine.slice(0, 8) + ')' : '')]), ...(w.loai === 'duyet' ? [['TN', 'Mọi Trưởng nhóm']] : [['TN', 'Mọi Trưởng nhóm'], ['NV', 'Mọi Nhân viên']])];
+  if (!whoOpts.some(o => o[0] === w.who)) w.who = whoOpts[0]?.[0] || '';
+  const card = (k, ten, mo) => `<button type="button" class="btn" data-act="qw-loai" data-v="${k}" style="display:flex;flex-direction:column;align-items:flex-start;gap:2px;text-align:left;width:100%;height:auto;padding:10px 14px;${w.loai === k ? 'border:2px solid var(--accent);background:var(--pri-soft, #eaf0ff)' : ''}"><b>${ten}</b><span class="muted" style="font-size:12.5px;white-space:normal">${mo}</span></button>`;
+  const pillBtn = (act, k, cur, ten) => `<button type="button" class="chip ${cur === k ? 'on' : ''}" data-act="${act}" data-v="${k}">${ten}</button>`;
+  const daSel = `<select id="qw-da" style="width:100%">${S.duAnList.map(a => `<option value="${a.id}" ${w.da === a.id ? 'selected' : ''}>${esc(a.ten)}</option>`).join('')}</select>`;
+  const gtSel = `<select id="qw-gt" style="width:100%">${S.goiThau.map(g => `<option value="${g.id}" ${w.gt === g.id ? 'selected' : ''}>${esc(g.ma + ' – ' + g.ten + ' (' + (daById(g.da)?.ten || '') + ')')}</option>`).join('')}</select>`;
+  const groups = S.share.groups || [];
+  modal('Cấp quyền', `
+    <div style="font-weight:600;margin-bottom:6px">1. Loại quyền <span class="muted" style="font-weight:400">(bấm để chọn)</span></div>
+    <div style="display:flex;flex-direction:column;gap:8px;margin-bottom:12px">
+      ${card('duyet', 'Ủy quyền duyệt thay Giám đốc', 'Trưởng nhóm duyệt các thay đổi nhân viên gửi lên trong phạm vi được giao. Máy đó nhận thông báo khi có phiếu chờ.')}
+      ${card('toan', 'Toàn quyền – sửa không cần duyệt', 'Người được cấp sửa thẳng vào sổ, không qua duyệt. Dùng khi Giám đốc đi vắng. Mọi sửa vẫn ghi nhật ký.')}
+      ${card('nhom', 'Quyền theo nhóm dữ liệu', 'Cấp mức Sửa ngay / Gửi duyệt / Chỉ xem / Ẩn cho một nhóm dữ liệu cụ thể (tiến độ, tài chính, hạn…).')}
+    </div>
+    <div style="font-weight:600;margin-bottom:6px">2. Cấp cho ai</div>
+    <select id="qw-who" style="width:100%">${whoOpts.map(o => `<option value="${o[0]}" ${w.who === o[0] ? 'selected' : ''}>${esc(o[1])}</option>`).join('')}</select>
+    ${w.loai === 'duyet' ? '<div class="muted" style="font-size:12px;margin:4px 0 0;color:var(--warn)">Ủy quyền duyệt chỉ cấp được cho Trưởng nhóm.</div>' : ''}
+    ${w.loai === 'nhom' ? `<div style="font-weight:600;margin:12px 0 6px">Nhóm dữ liệu và mức</div><div class="row"><select id="qw-data" class="grow">${groups.map(([k, l]) => `<option value="${k}" ${w.data === k ? 'selected' : ''}>${esc(l)}</option>`).join('')}</select><select id="qw-lv">${Object.entries(LV).map(([k, l]) => `<option value="${k}" ${w.lv === k ? 'selected' : ''}>${l}</option>`).join('')}</select></div>` : ''}
+    <div style="font-weight:600;margin:12px 0 6px">3. Phạm vi</div>
+    <div class="chips" style="margin-bottom:8px">${pillBtn('qw-ph', 'all', w.scope, 'Mọi dự án')}${pillBtn('qw-ph', 'da', w.scope, 'Một dự án')}${pillBtn('qw-ph', 'gt', w.scope, 'Một gói thầu / hợp đồng')}</div>
+    ${w.scope === 'da' ? daSel : w.scope === 'gt' ? gtSel : ''}
+    <div style="font-weight:600;margin:12px 0 6px">4. Thời hạn</div>
+    <div class="chips" style="margin-bottom:8px">${pillBtn('qw-han', 'vinh', w.han, 'Vĩnh viễn – đến khi đóng dự án')}${pillBtn('qw-han', 'khoang', w.han, 'Theo khoảng thời gian')}</div>
+    ${w.han === 'khoang' ? `<div class="row" style="gap:8px;align-items:center;font-size:13px">Từ <input type="date" id="qw-from" value="${w.from}"> đến <input type="date" id="qw-to" value="${w.to}"> <span class="muted" style="font-size:12px">(hết hạn tự quay về quyền nền)</span></div>` : ''}
+    <div class="note" style="margin-top:12px;border-color:var(--accent)"><div style="font-size:11px;letter-spacing:.4px;text-transform:uppercase;color:var(--accent);font-weight:700;margin-bottom:4px">Đọc lại cho rõ trước khi thêm</div>${esc(qwText())}</div>`,
+    `<button class="btn" data-close="1">Hủy</button><button class="btn pri" data-act="qw-ok">Thêm quyền</button>`, 'wide');
+}
+function qwText() {
+  const w = QW; const m = (S.share.members || []).find(x => x.serial === w.who);
+  const ten = w.who === 'TN' ? 'Mọi Trưởng nhóm' : w.who === 'NV' ? 'Mọi Nhân viên' : m ? `${m.name} (${ROLE_NAME[m.role]})` : '…';
+  const ph = w.scope === 'all' ? 'mọi dự án' : w.scope === 'da' ? 'dự án ' + (daById(w.da)?.ten || '…') : 'gói thầu ' + (gtById(w.gt) ? gtById(w.gt).ma + ' – ' + gtById(w.gt).ten : '…');
+  const hn = w.han === 'vinh' ? 'cho đến khi đóng dự án' : `từ ${d(w.from)} đến hết ${w.to ? d(w.to) : '…'}`;
+  if (w.loai === 'duyet') return `${ten} được duyệt thay Giám đốc các thay đổi của nhân viên trong ${ph}, ${hn}. Máy đó sẽ nhận thông báo khi có phiếu chờ duyệt. Giám đốc vẫn thấy mọi phiếu và kết quả duyệt.`;
+  if (w.loai === 'toan') return `${ten} được sửa thẳng vào sổ, không cần duyệt, với mọi dữ liệu trong ${ph}, ${hn}. Mọi sửa đổi vẫn ghi vào Nhật ký sửa.`;
+  const groups = S.share.groups || [];
+  return `${ten} được cấp mức "${LV[w.lv]}" cho nhóm dữ liệu ${(groups.find(g => g[0] === w.data) || ['', '…'])[1]} trong ${ph}, ${hn}.`;
+}
+const qwRead = () => { const w = QW; ['who', 'da', 'gt', 'data', 'lv', 'from', 'to'].forEach(k => { const el = $('#qw-' + k); if (el) w[k] = el.value; }); };
+A['qw-loai'] = el => { qwRead(); QW.loai = el.dataset.v; if (QW.loai === 'duyet' && (QW.who === 'NV' || (S.share.members || []).find(m => m.serial === QW.who)?.role === 'NV')) QW.who = ''; qwDraw(); };
+A['qw-ph'] = el => { qwRead(); QW.scope = el.dataset.v; qwDraw(); };
+A['qw-han'] = el => { qwRead(); QW.han = el.dataset.v; qwDraw(); };
+A['qw-ok'] = () => {
+  qwRead(); const w = QW;
+  if (!w.who) { toast('Chọn người được cấp'); return; }
+  if (w.han === 'khoang' && !w.to) { toast('Chọn ngày hết hạn'); return; }
+  const g = { who: w.who, scope: w.scope === 'all' ? 'all' : w.scope === 'da' ? w.da : w.gt,
+    data: w.loai === 'duyet' ? 'duyet' : w.loai === 'toan' ? 'all' : w.data,
+    lv: w.loai === 'nhom' ? w.lv : 'n',
+    from: w.han === 'khoang' ? w.from : '', to: w.han === 'khoang' ? w.to : '', on: true };
+  rightsDraft().grants.push(g); closeModal(); rerender(); toast('Đã thêm. Bấm Lưu và gửi đi để áp dụng.', 4000);
 };
 A['q-lock'] = () => {
   formModal({ title: 'Khóa sổ', fields: [
@@ -450,14 +508,28 @@ A['q-lock'] = () => {
 };
 
 /* ================= Duyệt thay đổi (máy Giám đốc) ================= */
+/** Các ủy quyền duyệt đang có hiệu lực của máy này, mô tả ngắn để hiện trên đầu trang. */
+function myDecideScopes() {
+  const t = S.share?.team; if (!t) return [];
+  const now = today();
+  const scName = sc => !sc || sc === 'all' ? 'mọi dự án' : (daById(sc) ? 'dự án ' + daById(sc).ten : (gtById(sc) ? 'gói thầu ' + gtById(sc).ma + ' – ' + gtById(sc).ten : sc));
+  return (t.rights?.grants || []).filter(g => g.on !== false
+    && (g.data === 'duyet' || (g.data === 'all' && (g.lv || '')[0] === 'n'))
+    && (!g.from || g.from <= now) && (!g.to || g.to >= now)
+    && (g.who === S.lic.serial || g.who === S.lic.role))
+    .map(g => scName(g.scope) + (g.to ? ' (đến ' + d(g.to) + ')' : ' (đến khi đóng dự án)'));
+}
 V.duyet = () => {
-  if (!isGD()) return '<div class="empty">Chỉ máy Giám đốc.</div>';
+  if (!isGD() && !S.share?.decider) return '<div class="empty">Máy này chưa được Giám đốc ủy quyền duyệt.</div>';
   const f = S.duyetF || 'cho';
-  const ls = S.phieu.filter(p => f === 'all' || (f === 'cho' ? p.status === 'cho' : p.status !== 'cho')).sort((a, b) => (b.at || 0) - (a.at || 0));
-  const n = S.phieu.filter(p => p.status === 'cho').length;
-  return `<div class="head"><div><h1>Duyệt thay đổi</h1><p class="sub">Đề xuất của Trưởng nhóm, Nhân viên và các thay đổi sửa muộn (sau khi khóa máy, khóa sổ, hoặc vượt quyền). Chọn từng mục để đồng ý.</p></div></div>
+  const mine = p => p.by === S.lic.serial;
+  const ls = S.phieu.filter(p => !mine(p)).filter(p => f === 'all' || (f === 'cho' ? p.status === 'cho' : p.status !== 'cho')).sort((a, b) => (b.at || 0) - (a.at || 0));
+  const n = S.phieu.filter(p => p.status === 'cho' && !mine(p)).length;
+  const banner = !isGD() ? `<div class="note" style="border-color:var(--good);margin-bottom:12px"><b>Bạn được Giám đốc ủy quyền duyệt</b> thay đổi của nhân viên trong: ${myDecideScopes().map(esc).join(' · ') || '(đang cập nhật)'}. Kết quả duyệt được ghi tên bạn và gửi về máy Giám đốc.</div>` : '';
+  return `<div class="head"><div><h1>Duyệt thay đổi</h1><p class="sub">${isGD() ? 'Đề xuất của Trưởng nhóm, Nhân viên và các thay đổi sửa muộn (sau khi khóa máy, khóa sổ, hoặc vượt quyền). Chọn từng mục để đồng ý.' : 'Các đề xuất của nhân viên trong phạm vi bạn được Giám đốc ủy quyền.'}</p></div></div>
+  ${banner}
   <div class="chips">${[['cho', 'Chờ duyệt', n], ['xong', 'Đã xử lý'], ['all', 'Tất cả']].map(([k, l, c]) => `<button class="chip ${f === k ? 'on' : ''}" data-act="duyet-f" data-f="${k}">${l}${c !== undefined ? ` <b>${c}</b>` : ''}</button>`).join('')}</div>
-  ${ls.map(phieuCard).join('') || '<div class="empty">Không có phiếu.</div>'}`;
+  ${ls.map(p => phieuCard(p, false)).join('') || '<div class="empty">Không có phiếu.</div>'}`;
 };
 A['duyet-f'] = el => { S.duyetF = el.dataset.f; rerender(); };
 function phieuCard(p, mine) {
@@ -471,7 +543,7 @@ function phieuCard(p, mine) {
     <div class="tbl-wrap"><table><thead><tr>${open ? `<th><input type="checkbox" class="check" data-allof="pk-${p.id}" checked></th>` : '<th></th>'}<th>Mục</th><th>Trường</th><th>Hiện tại</th><th>Đề xuất</th></tr></thead><tbody>
     ${items.map((it, i) => `<tr><td>${open ? `<input type="checkbox" class="check" data-pk-${p.id}="${i}" checked>` : (p.status === 'cho' ? '' : (picks.has(i) ? '✓' : '✗'))}</td><td>${esc(CN[it.coll] || it.coll)}${it.moi ? ' <span class="pill info">mới</span>' : ''}<div class="muted">${esc(it.label)}</div></td><td>${esc(FL[it.f] || it.f)}</td><td>${showV(it.old, it.f)}</td><td><b>${showV(it.new, it.f)}</b></td></tr>`).join('')}
     </tbody></table></div>
-    ${open ? `<div class="panel-b row" style="flex-wrap:wrap"><input id="pn-${p.id}" class="grow" placeholder="Ghi chú cho người đề xuất (không bắt buộc)"><button class="btn ghost-bad" data-act="ph-no" data-id="${p.id}">${p.kind === 'late' ? 'Hủy tất cả (quay về như cũ)' : 'Từ chối tất cả'}</button><button class="btn pri" data-act="ph-ok" data-id="${p.id}">Đồng ý mục đã chọn</button></div>`
+    ${open ? `<div class="panel-b row" style="flex-wrap:wrap"><input id="pn-${p.id}" class="grow" placeholder="Ghi chú cho người đề xuất (không bắt buộc)"><button class="btn ghost-bad" data-act="ph-no" data-id="${p.id}">${p.kind === 'late' ? 'Hủy tất cả (quay về như cũ)' : 'Từ chối tất cả'}</button><button class="btn pri" data-act="ph-ok" data-id="${p.id}">Đồng ý mục đã chọn${isGD() ? '' : ' (thay Giám đốc)'}</button></div>`
       : p.xuLy ? `<div class="panel-b muted">${esc(p.xuLy.by || '')} xử lý ${fmtT(p.xuLy.at)}${p.xuLy.note ? ': ' + esc(p.xuLy.note) : ''}</div>` : ''}</section>`;
 }
 A['ph-ok'] = async el => { const id = el.dataset.id; const picks = [...document.querySelectorAll(`[data-pk-${id}]`)].filter(x => x.checked).map(x => +x.getAttribute(`data-pk-${id}`));

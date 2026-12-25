@@ -125,6 +125,7 @@ export function modeOf(group, daId, gtId) {
   return locked && m !== 'h' ? 'x' : m;
 }
 function canTeam(k, daId, role) {
+  if (k === 'duyet') return !!S.share?.decider; // được Giám đốc ủy quyền duyệt
   if (GD_ONLY.has(k)) return false;
   if (k === 'xemTC') return modeOf('tc', daId) !== 'h';
   const g = KEY_GROUP[k]; if (!g) return true;
