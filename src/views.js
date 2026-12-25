@@ -1,5 +1,6 @@
 // Các màn hình. Mỗi hàm trả về HTML theo dữ liệu thật trong S.
 import { S, $, esc, vnd, ty, d, days, addDays, today, DOW, gtById, daById, ntById, cvById, cat, FILTERS, ntRows, tc, can, followed, ROLE_NAME, gtOf, daOf, donVi } from './core.js';
+import { DEV } from './developer.js';
 import { ic, pill } from './ui.js';
 import { BUILTIN_NHOM } from './bienban.js';
 import { nhAlerts, NSU, NKENH } from './notify.js';
@@ -60,6 +61,13 @@ export function renderSide() {
   $('#side').innerHTML = `<div class="brand"><div class="brand-mark">S</div><div><b>Sổ Dự Án</b><small>${esc(donVi().ten || 'Bản offline')}</small></div></div>` +
     items.filter(i => i[3]).map(i => { const lab = i[5] !== grp ? `<div class="nav-label">${i[5]}</div>` : ''; grp = i[5];
       return lab + `<button class="nav ${navOn(i[0]) ? 'on' : ''}" data-go="${i[0]}">${ic(i[1])}<span>${i[2]}</span>${i[4] ? `<span class="badge">${i[4]}</span>` : ''}</button>`; }).join('') +
+    `<div class="side-dev">
+      <div class="sd-full"><div class="sd-cap">Nhà phát triển</div>
+        ${DEV.logo ? `<span class="sd-logo"><img src="${DEV.logo}" alt="${esc(DEV.ten)}"></span>` : ''}
+        <div class="sd-name">${esc(DEV.ten)}</div>
+        <div class="sd-info">${DEV.dienThoai ? `Zalo <b>${esc(DEV.dienThoai)}</b><br>` : ''}${DEV.email ? `<button class="sd-a" data-act="dev-mail">${esc(DEV.email)}</button><br>` : ''}${DEV.website ? `<button class="sd-a sd-web" data-act="dev-web">${esc(DEV.website)}</button>` : ''}</div></div>
+      <button class="sd-line" data-act="dev-pop">ITD Việt Nam</button>
+    </div>` +
     `<div class="side-foot"><span class="dot"></span>${HOOK.foot() || (last ? 'Chia sẻ gần nhất: ' + d(last.slice(0, 10)) : 'Chưa chia sẻ lần nào')}<br><span style="opacity:.7">Phiên bản ${esc(S.info?.version || '')}</span></div>`;
 }
 const navOn = k => S.view === k || (k === 'duan' && (S.view === 'duandetail' || S.view === 'goithau'));
@@ -532,5 +540,15 @@ V.caidat = () => {
     <div class="panel-b"><div class="calc"><span>Người dùng</span><b>${esc(l.name)}</b><span>Vai trò</span><span>${ROLE_NAME[l.role]}</span><span>Mã máy</span><span class="num">${esc(l.machine)}</span><span>Hạn key</span><span class="date">${d(l.exp)}</span><span>Thư mục dữ liệu</span><span class="num" style="word-break:break-all">${esc(S.info?.dir || '')}</span><span>Sao lưu ra tệp gần nhất</span><span>${esc(S.kv.lastBackup || 'Chưa lần nào')}</span></div>
     <div class="row" style="margin-top:12px;flex-wrap:wrap">${can('saoLuu') ? '<button class="btn" data-act="backup">Sao lưu ra tệp...</button><button class="btn" data-act="restore">Khôi phục từ bản sao lưu...</button>' : ''}<button class="btn" data-act="opendir">Mở thư mục dữ liệu</button><button class="btn" data-act="lic">Thông tin kích hoạt</button></div></div></section>
   </div>
+  <section class="panel"><div class="panel-h"><h2>Nhà phát triển</h2></div>
+    <div class="panel-b"><div class="row" style="gap:16px;align-items:flex-start;flex-wrap:wrap">
+      ${DEV.logo ? `<img src="${DEV.logo}" alt="${esc(DEV.ten)}" style="height:38px;margin-top:4px">` : ''}
+      <div style="font-size:13px;line-height:2;min-width:260px">
+        <b style="font-size:13.5px">${esc(DEV.ten)}</b><br>
+        ${DEV.diaChi ? `Địa chỉ: ${esc(DEV.diaChi)}<br>` : ''}
+        ${DEV.dienThoai ? `Zalo / Điện thoại: <b>${esc(DEV.dienThoai)}</b>` : ''}${DEV.email ? ` · Email: ${esc(DEV.email)}` : ''}<br>
+        ${DEV.website ? `Website: <button class="linkbtn" data-act="dev-web">${esc(DEV.website)}</button>` : ''}
+      </div></div>
+    <div class="row" style="margin-top:12px"><button class="btn" data-act="dev-intro">Xem màn hình giới thiệu</button>${DEV.website ? '<button class="btn" data-act="dev-web">Mở website</button>' : ''}</div></div></section>
   ${can('nhatKy') ? `<section class="panel"><div class="panel-h"><h2>Nhật ký thay đổi</h2><span class="muted">200 thay đổi gần nhất</span></div><div class="tbl-wrap" id="clog"><div class="empty">Đang tải...</div></div></section>` : ''}`;
 };

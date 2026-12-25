@@ -1,11 +1,12 @@
 // Nhập liệu và thao tác: mỗi khóa trong A ứng với data-act trên nút.
 import { save as saveDlg, open as openDlg } from '@tauri-apps/plugin-dialog';
-import { openPath } from '@tauri-apps/plugin-opener';
+import { openPath, openUrl } from '@tauri-apps/plugin-opener';
 import { S, api, esc, vnd, d, today, uid, addDays, gtById, daById, ntById, cvById, tc, ntRows, can, followed, flush, kvSet, ROLE_NAME, staff, fmtNow, gtOf, donVi, num } from './core.js';
 import { modal, closeModal, formModal, toast, confirmBox, pill } from './ui.js';
 import { saveBytes } from './bienban.js';
 import { buildXlsx, buildFinanceXlsx, rpScope, rpPreview, printHtml } from './report.js';
 import { tick, testRule, nhAlerts } from './notify.js';
+import { DEV } from './developer.js';
 
 export const A = {};
 const rerender = () => window.dispatchEvent(new Event('sda-render'));
@@ -363,3 +364,26 @@ A['pv-pick'] = async () => { const p = await openDlg({ multiple: false, filters:
 A['pv-make'] = async () => { if (!MASTER) { toast('Chọn tệp khóa gốc'); return; }
   try { const key = await api('license_issue_director', { masterText: MASTER, exp: document.getElementById('pv-exp').value, machine: document.getElementById('pv-may').value.toUpperCase().replace(/[^A-Z2-7]/g, '') });
     document.getElementById('pv-key').value = key; document.getElementById('pv-out').hidden = false; } catch (e) { toast(String(e)); } };
+
+
+/* ---------- thông tin nhà phát triển ---------- */
+A['dev-web'] = async () => { try { await openUrl(DEV.website.startsWith('http') ? DEV.website : 'https://' + DEV.website); } catch (e) { toast('Không mở được: ' + e); } };
+A['dev-mail'] = async () => { try { await openUrl('mailto:' + DEV.email); } catch (e) { toast('Không mở được: ' + e); } };
+A['dev-pop'] = () => {
+  const old = document.querySelector('.sd-pop'); if (old) { old.remove(); return; }
+  const el = document.createElement('div'); el.className = 'sd-pop';
+  el.innerHTML = `${DEV.logo ? `<img src="${DEV.logo}" alt="${esc(DEV.ten)}" style="height:26px;display:block">` : ''}
+    <b>${esc(DEV.ten)}</b>
+    <div class="sd-pop-i">${DEV.dienThoai ? `Zalo: <b>${esc(DEV.dienThoai)}</b><br>` : ''}${DEV.email ? `Email: <button class="sd-a" data-act="dev-mail" style="color:inherit">${esc(DEV.email)}</button><br>` : ''}${DEV.website ? `Website: <button class="linkbtn" data-act="dev-web">${esc(DEV.website)}</button><br>` : ''}${DEV.diaChi ? `Địa chỉ: ${esc(DEV.diaChi)}` : ''}</div>
+    <div class="sd-pop-f">Sổ Dự Án · Phiên bản ${esc(S.info?.version || '')}</div>`;
+  document.body.appendChild(el);
+  setTimeout(() => { const close = ev => { if (!el.contains(ev.target)) { el.remove(); document.removeEventListener('click', close); } }; document.addEventListener('click', close); }, 0);
+};
+A['dev-intro'] = () => {
+  const ln = (k, v) => v ? `<div class="wl-row"><span class="muted">${k}</span><span>${esc(v)}</span></div>` : '';
+  modal('Giới thiệu phần mềm', `<div style="display:flex;flex-direction:column;gap:12px">
+    <div class="row" style="gap:10px"><div class="brand-mark" style="width:40px;height:40px;font-size:18px">S</div><h2 style="margin:0">Sổ Dự Án <span class="muted" style="font-size:13px;font-weight:400">phiên bản ${esc(S.info?.version || '')}</span></h2></div>
+    ${DEV.logo ? `<div class="wl-logo"><img src="${DEV.logo}" alt="${esc(DEV.ten)}"></div>` : ''}
+    ${DEV.ten ? `<div class="wl-dev"><div class="wl-cap">Nhà phát triển</div><div class="wl-name">${esc(DEV.ten)}</div></div>` : ''}
+    <div class="wl-info">${ln('Điện thoại / Zalo', DEV.dienThoai)}${ln('Email', DEV.email)}${ln('Website', DEV.website)}${ln('Địa chỉ', DEV.diaChi)}</div></div>`);
+};

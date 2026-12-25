@@ -381,3 +381,22 @@ td.num{white-space:nowrap}
 .welcome .wl-info:empty{display:none}
 .welcome .wl-row{display:grid;grid-template-columns:120px 1fr;gap:8px}
 .welcome .wl-row span:last-child{font-weight:600}
+
+/* khối nhà phát triển dưới thanh trái */
+.side-dev{margin-top:auto;padding:10px 10px 0;border-top:1px solid #ffffff1a}
+.side-dev + .side-foot{margin-top:0}
+.sd-cap{font-size:10.5px;letter-spacing:.5px;text-transform:uppercase;color:#64718a}
+.sd-logo{display:inline-block;background:#fff;border-radius:7px;padding:5px 9px;margin-top:7px}
+.sd-logo img{height:20px;display:block}
+.sd-name{color:#fff;font-weight:600;font-size:12.5px;margin-top:6px;line-height:1.35}
+.sd-info{font-size:12px;margin-top:4px;line-height:1.7;color:var(--side-ink)}
+.sd-info b{color:#fff}
+.sd-a{background:none;border:0;padding:0;font:inherit;color:inherit;cursor:pointer;text-align:left}
+.sd-a:hover{text-decoration:underline}
+.sd-web{color:#8db2f4}
+.sd-line{display:none;background:none;border:0;padding:0 0 6px;font:inherit;font-size:11.5px;color:#8db2f4;cursor:pointer;text-align:left}
+.sd-line:hover{text-decoration:underline}
+@media (max-height:999px){.sd-full{display:none}.sd-line{display:block}.side-dev{border-top:0;padding-top:4px}}
+.sd-pop{position:fixed;left:14px;bottom:64px;width:240px;background:var(--surface);border:1px solid var(--line);border-radius:10px;box-shadow:0 10px 30px rgba(10,20,40,.3);padding:12px 14px;z-index:60;font-size:12.5px;display:flex;flex-direction:column;gap:8px}
+.sd-pop-i{line-height:1.8;color:var(--ink-2)}
+.sd-pop-f{font-size:11.5px;color:var(--ink-3);border-top:1px solid var(--line);padding-top:8px}
