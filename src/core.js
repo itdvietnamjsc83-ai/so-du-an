@@ -95,9 +95,9 @@ export const ROLE_NAME = { GD: 'Giám đốc', TN: 'Trưởng nhóm', NV: 'Nhân
 const READ_KEYS = new Set(['bcTD', 'bcTC', 'luuBC', 'nhan', 'quyTac', 'xuat', 'nhapXem', 'nhapGop', 'chonBan', 'key', 'nhatKy', 'saoLuu', 'caiDat', 'taoBB', 'xemTC']);
 export const followed = daId => (S.kv.follow || []).includes(daId);
 /** can(k[, daId]): theo vai trò; dự án đang "Chỉ theo dõi" thì không sửa được. */
-export function can(k, daId) {
+export function can(k, daId, gtId) {
   const role = S.lic?.role; if (!role) return false;
-  if (S.share?.joined && role !== 'GD') return canTeam(k, daId, role);
+  if (S.share?.joined && role !== 'GD') return canTeam(k, daId, role, gtId);
   const ok = !!(PERM[k] || [1, 1, 1])[{ GD: 0, TN: 1, NV: 2 }[role]];
   if (ok && daId && followed(daId) && !READ_KEYS.has(k)) return false;
   return ok;
@@ -116,23 +116,23 @@ export function modeOf(group, daId, gtId) {
   for (const g of R.grants || []) {
     if (g.on === false || !(g.data === group || g.data === 'all')) continue;
     if (g.from && g.from > date) continue; if (g.to && g.to < date) continue;
-    const who = g.who === me ? 2 : g.who === role ? 0 : -1; if (who < 0) continue;
-    const sco = !g.scope || g.scope === 'all' ? 0 : (daId && g.scope === daId) ? 1 : -1; if (sco < 0) continue;
+    const who = g.who === me ? 4 : g.who === role ? 0 : -1; if (who < 0) continue;
+    const sco = !g.scope || g.scope === 'all' ? 0 : (gtId && g.scope === gtId) ? 2 : (daId && g.scope === daId) ? 1 : -1; if (sco < 0) continue;
     if (!best || who + sco >= best[0]) best = [who + sco, (g.lv || 'x')[0]];
   }
   const m = best ? best[1] : ((R.rules || {})[group] || {})[role]?.[0] || 'x';
   const locked = (R.locks || []).some(l => now >= l.at && l.scope && (l.scope === daId || l.scope === gtId));
   return locked && m !== 'h' ? 'x' : m;
 }
-function canTeam(k, daId, role) {
+function canTeam(k, daId, role, gtId) {
   if (k === 'duyet') return !!S.share?.decider; // được Giám đốc ủy quyền duyệt
   if (GD_ONLY.has(k)) return false;
-  if (k === 'xemTC') return modeOf('tc', daId) !== 'h';
+  if (k === 'xemTC') return modeOf('tc', daId, gtId) !== 'h';
   const g = KEY_GROUP[k]; if (!g) return true;
-  return 'nd'.includes(modeOf(g, daId));
+  return 'nd'.includes(modeOf(g, daId, gtId));
 }
 /** Thao tác này sẽ thành đề xuất chờ Giám đốc duyệt? (để ghi chú trên nút) */
-export const needsApproval = (k, daId) => S.share?.joined && S.lic?.role !== 'GD' && KEY_GROUP[k] && modeOf(KEY_GROUP[k], daId) === 'd';
+export const needsApproval = (k, daId, gtId) => S.share?.joined && S.lic?.role !== 'GD' && KEY_GROUP[k] && modeOf(KEY_GROUP[k], daId, gtId) === 'd';
 
 /* ---------- lưu dữ liệu: so sánh với ảnh chụp, chỉ gửi bản ghi thay đổi ---------- */
 let snap = {};

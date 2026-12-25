@@ -2,7 +2,7 @@
 // Đóng dự án: chỉ Giám đốc; dự án vào kho lưu trữ (chỉ xem), gói thầu chốt quyết toán tự vào thẻ riêng.
 import ExcelJS from 'exceljs';
 import { save as saveDlg, open as openDlg } from '@tauri-apps/plugin-dialog';
-import { S, $, api, esc, vnd, d, today, daById, gtById, tc, ntRows, flush, kvSet } from './core.js';
+import { S, $, api, esc, vnd, d, today, daById, gtById, tc, ntRows, flush, kvSet, can } from './core.js';
 import { V, T } from './views.js';
 import { A } from './actions.js';
 import { modal, closeModal, confirmBox, toast, pill } from './ui.js';
@@ -83,11 +83,11 @@ V.luutru = () => {
   const tab = S.ltTab || 'da';
   const das = S.duAnList.filter(a => a.luuTru);
   const gts = S.goiThau.filter(g => qtChot(g) && !daById(g.da)?.luuTru);
-  const daRows = das.map(a => { const qt = gtsOf(a.id).reduce((x, g) => x + (qtChot(g) ? g.qt.gt || 0 : 0), 0); const bhs = gtsOf(a.id).map(bhDen).filter(Boolean).sort().reverse();
-    return `<tr><td><b>${esc(a.ten)}</b>${a.dong ? `<div class="muted">${esc(a.dong.boi || '')}</div>` : ''}</td><td class="date">${a.dong ? d(a.dong.ngay) : ''}</td><td class="r num">${qt ? vnd(qt) : ''}</td><td class="date">${bhs[0] ? d(bhs[0]) : ''}</td>
-    <td><div class="row" style="gap:10px"><button class="linkbtn" data-da="${a.id}">Mở xem</button><button class="linkbtn" data-act="lt-xuat" data-id="${a.id}">Xuất hồ sơ</button>${isGD() ? `<button class="linkbtn" data-act="lt-molai" data-id="${a.id}" style="color:var(--warn)">Mở lại (GĐ)</button>` : ''}</div></td></tr>`; }).join('');
-  const gtRows = gts.map(g => { const a = daById(g.da) || {};
-    return `<tr><td><b>${esc(g.ma)}</b> ${esc(g.ten)}<div class="muted">${esc(a.ten || '')}</div></td><td class="r num">${vnd(g.qt.gt)}</td><td>${esc(g.qt.nguoiChot || g.qt.nguoi || '')}</td><td class="date">${bhDen(g) ? d(bhDen(g)) : ''}</td><td><button class="linkbtn" data-gt="${g.id}">Mở xem</button></td></tr>`; }).join('');
+  const daRows = das.map(a => { const fin = can('xemTC', a.id); const qt = gtsOf(a.id).reduce((x, g) => x + (qtChot(g) ? g.qt.gt || 0 : 0), 0); const bhs = gtsOf(a.id).map(bhDen).filter(Boolean).sort().reverse();
+    return `<tr><td><b>${esc(a.ten)}</b>${a.dong ? `<div class="muted">${esc(a.dong.boi || '')}</div>` : ''}</td><td class="date">${a.dong ? d(a.dong.ngay) : ''}</td><td class="r num">${fin && qt ? vnd(qt) : ''}</td><td class="date">${bhs[0] ? d(bhs[0]) : ''}</td>
+    <td><div class="row" style="gap:10px"><button class="linkbtn" data-da="${a.id}">Mở xem</button>${fin ? `<button class="linkbtn" data-act="lt-xuat" data-id="${a.id}">Xuất hồ sơ</button>` : ''}${isGD() ? `<button class="linkbtn" data-act="lt-molai" data-id="${a.id}" style="color:var(--warn)">Mở lại (GĐ)</button>` : ''}</div></td></tr>`; }).join('');
+  const gtRows = gts.map(g => { const a = daById(g.da) || {}; const fin = can('xemTC', g.da, g.id);
+    return `<tr><td><b>${esc(g.ma)}</b> ${esc(g.ten)}<div class="muted">${esc(a.ten || '')}</div></td><td class="r num">${fin ? vnd(g.qt.gt) : ''}</td><td>${esc(g.qt.nguoiChot || g.qt.nguoi || '')}</td><td class="date">${bhDen(g) ? d(bhDen(g)) : ''}</td><td><button class="linkbtn" data-gt="${g.id}">Mở xem</button></td></tr>`; }).join('');
   return `<div class="head"><div><h1>Kho lưu trữ</h1><p class="sub">Dự án đã đóng và gói thầu đã chốt quyết toán tự chuyển vào đây, tách khỏi phần đang chạy cho dễ theo dõi. Không gì bị xóa: khi cần thì mở xem lại.</p></div></div>
   <div class="chips">${[['da', 'Dự án đã đóng', das.length], ['gt', 'Gói thầu đã quyết toán', gts.length]].map(([k, l, n]) => `<button class="chip ${tab === k ? 'on' : ''}" data-act="lt-tab" data-v="${k}">${l} <b>${n}</b></button>`).join('')}</div>
   ${tab === 'da'

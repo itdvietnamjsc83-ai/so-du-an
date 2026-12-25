@@ -593,7 +593,7 @@ function gtFiles(g) {
   return out;
 }
 T.tailieu = g => {
-  const files = gtFiles(g); const canAdd = can('taiLieu', g.da);
+  const files = gtFiles(g); const canAdd = can('taiLieu', g.da, g.id);
   const by = {}; files.forEach(f => (by[f.sub] = by[f.sub] || []).push(f));
   if (joined() && S.docsFor !== g.id) { S.docsFor = g.id; S.docsList = null; api('docs_list', { gt: g.id }).then(r => { S.docsList = r; rerender(); }).catch(() => {}); }
   const dl = S.docsFor === g.id ? S.docsList : null;

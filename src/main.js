@@ -7,7 +7,7 @@ import '@fontsource/ibm-plex-mono/400.css';
 import '@fontsource/ibm-plex-mono/500.css';
 import './styles.css';
 import { enable as autoOn, disable as autoOff, isEnabled as autoIs } from '@tauri-apps/plugin-autostart';
-import { S, $, api, esc, load, kvSet, can, ROLE_NAME, gtById, today } from './core.js';
+import { S, $, api, esc, load, kvSet, can, ROLE_NAME, gtById, daById, today } from './core.js';
 import { toast, closeModal, runConfirm, submitForm, formDelete, pickInto, clearFile, moneyInput } from './ui.js';
 import { V, renderSide, renderCrumbs, renderLic } from './views.js';
 import { A, calcNT, providerModal } from './actions.js';
@@ -99,7 +99,7 @@ async function enter() {
   if (lockGate()) return;
   $('#app').hidden = false;
   try { await BB.seedBuiltins(); } catch (e) { console.error('seed', e); }
-  if (!S.rp.sel.length) S.rp.sel = S.goiThau.map(g => g.id);
+  if (!S.rp.sel.length) S.rp.sel = S.goiThau.filter(g => !daById(g.da)?.luuTru).map(g => g.id);
   syncAutostart();
   render();
   if (!enter.started) { enter.started = true; startNotify(); listen('sda-synced', ev => afterSync(ev.payload, false).catch(console.error)); }
@@ -124,7 +124,7 @@ document.addEventListener('click', async e => {
     if (ds.datab) { S.daTab = ds.datab; return render(); }
     if (ds.bbn) { S.bbNhom = ds.bbn; return render(); }
     if (ds.cn) { S.cnOpen = S.cnOpen === ds.cn ? null : ds.cn; return render(); }
-    if (ds.rpq) { S.rp.sel = ds.rpq === 'all' ? S.goiThau.map(g => g.id) : ds.rpq === 'none' ? [] : S.goiThau.filter(g => g.da === ds.rpq).map(g => g.id); return render(); }
+    if (ds.rpq) { S.rp.sel = ds.rpq === 'all' ? S.goiThau.filter(g => !daById(g.da)?.luuTru).map(g => g.id) : ds.rpq === 'none' ? [] : S.goiThau.filter(g => g.da === ds.rpq).map(g => g.id); return render(); }
     const act = ds.act;
     if (act) {
       if (act === 'confirmok') return await runConfirm();

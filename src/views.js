@@ -19,7 +19,7 @@ export function hanPill(c) {
 }
 export function doneBtn(c) {
   const g = gtOf(c);
-  if (!can('done', g.da)) return '';
+  if (!can('done', g.da, g.id)) return '';
   return c.tt === 'Hoàn thành' ? `<button class="btn sm" data-act="undo" data-id="${c.id}">↶ Hoàn tác</button>` : `<button class="btn sm" data-act="done" data-id="${c.id}">✓ Xong</button>`;
 }
 export function chips(list, cur, attr) {
@@ -63,7 +63,7 @@ export function renderSide() {
     `<div class="side-foot"><span class="dot"></span>${HOOK.foot() || (last ? 'Chia sẻ gần nhất: ' + d(last.slice(0, 10)) : 'Chưa chia sẻ lần nào')}<br><span style="opacity:.7">Phiên bản ${esc(S.info?.version || '')}</span></div>`;
 }
 const navOn = k => S.view === k || (k === 'duan' && (S.view === 'duandetail' || S.view === 'goithau'));
-const NAMES = { tongquan: 'Tổng quan', duan: 'Dự án', viec: 'Việc cần làm', taichinh: 'Tài chính', nhathau: 'Nhà thầu & đơn vị', thuvien: 'Thư viện công việc', baocao: 'Báo cáo', nhacviec: 'Nhắc việc & thông báo', keys: 'Quản lý key', bienban: 'Biên bản mẫu', dongbo: 'Chia sẻ & đồng bộ', caidat: 'Cài đặt & nhật ký', tailieu: 'Tài liệu & AI quét', duyet: 'Duyệt thay đổi', quyen: 'Bảng quyền', nhatky: 'Nhật ký sửa', dexuatcuatoi: 'Đề xuất của tôi', luutru: 'Kho lưu trữ', dongda: 'Quyết toán và đóng dự án' };
+const NAMES = { tongquan: 'Tổng quan', duan: 'Dự án', viec: 'Việc cần làm', taichinh: 'Tài chính', nhathau: 'Nhà thầu & đơn vị', thuvien: 'Thư viện công việc', baocao: 'Báo cáo', nhacviec: 'Nhắc việc & thông báo', bienban: 'Biên bản mẫu', dongbo: 'Chia sẻ & đồng bộ', caidat: 'Cài đặt & nhật ký', tailieu: 'Tài liệu & AI quét', duyet: 'Duyệt thay đổi', quyen: 'Bảng quyền', nhatky: 'Nhật ký sửa', dexuatcuatoi: 'Đề xuất của tôi', luutru: 'Kho lưu trữ', dongda: 'Quyết toán và đóng dự án' };
 export function renderCrumbs() {
   const c = [];
   if (S.view === 'duandetail' || S.view === 'goithau') {
@@ -71,7 +71,7 @@ export function renderCrumbs() {
     c.push(`<button data-go="duan">Dự án</button>`);
     if (S.view === 'goithau') { const g = gtById(S.gtSel) || {}; c.push('<span>›</span>', `<button data-da="${a.id}">${esc(a.ten)}</button>`, '<span>›</span>', `<span class="cur">${esc(g.ma)}</span>`); }
     else c.push('<span>›</span>', `<span class="cur">${esc(a.ten)}</span>`);
-  } else c.push(`<span class="cur">${NAMES[S.view] || ''}</span>`);
+  } else c.push(`<span class="cur">${S.view === 'keys' ? (S.share?.joined ? 'Nhân sự & máy' : 'Quản lý key') : NAMES[S.view] || ''}</span>`);
   $('#crumbs').innerHTML = c.join('');
 }
 export function renderLic() {
@@ -199,7 +199,7 @@ V.duandetail = () => {
     const hs = S.hop.filter(h => h.da === a.id).sort((x, y) => y.luc.localeCompare(x.luc));
     return head + `<section class="panel"><div class="panel-h"><h2>Lịch họp</h2>${can('themCV', a.id) ? `<button class="btn sm pri" data-act="hop-new">+ Thêm cuộc họp</button>` : ''}</div>
     <div class="tbl-wrap"><table><thead><tr><th>Thời gian</th><th>Nội dung</th><th>Địa điểm</th><th>Gói thầu</th><th></th></tr></thead><tbody>
-    ${hs.map(h => `<tr><td class="date">${d(h.luc.slice(0, 10))} ${h.luc.slice(11, 16)}</td><td><b>${esc(h.ten)}</b></td><td>${esc(h.diaDiem)}</td><td>${esc(gtById(h.gt)?.ma || '—')}</td><td>${can('themCV', a.id) ? `<button class="btn sm" data-act="hop-edit" data-id="${h.id}">Sửa</button>` : ''}</td></tr>`).join('') || '<tr><td colspan="5" class="empty">Chưa có cuộc họp. Khi tạo Giấy mời họp, cuộc họp được thêm vào đây để nhắc.</td></tr>'}
+    ${hs.map(h => `<tr><td class="date">${d((h.luc || '').slice(0, 10))} ${(h.luc || '').slice(11, 16)}</td><td><b>${esc(h.ten)}</b></td><td>${esc(h.diaDiem)}</td><td>${esc(gtById(h.gt)?.ma || '—')}</td><td>${can('themCV', a.id) ? `<button class="btn sm" data-act="hop-edit" data-id="${h.id}">Sửa</button>` : ''}</td></tr>`).join('') || '<tr><td colspan="5" class="empty">Chưa có cuộc họp. Khi tạo Giấy mời họp, cuộc họp được thêm vào đây để nhắc.</td></tr>'}
     </tbody></table></div></section>`;
   }
   if (tab === 'goithau') return head + `<section class="panel"><div class="panel-h"><h2>Gói thầu</h2><div class="row" style="flex-wrap:wrap"><button class="btn" data-act="xl-tpl" data-scope="da:${a.id}">Tải mẫu Excel</button>${can('suaGT', a.id) ? `<button class="btn" data-act="xl-imp">Nhập từ Excel</button><button class="btn pri" data-act="gt-new">+ Thêm gói thầu</button>` : ''}</div></div>
@@ -264,8 +264,8 @@ V.goithau = () => {
 };
 T.congviec = g => {
   const allG = S.congViec.filter(c => c.gt === g.id); const pf = S.pf || 'all'; const cv = allG.filter(FILTERS[pf][1]).sort((a, b) => ((+a.stt || 1e9) - (+b.stt || 1e9)) || (a.hh || '').localeCompare(b.hh || ''));
-  const add = can('themCV', g.da);
-  return `<section class="panel"><div class="panel-h"><h2>${pf === 'all' ? 'Công việc' : FILTERS[pf][0]} <span class="muted">(${cv.length})</span></h2><div class="row" style="flex-wrap:wrap"><button class="btn pri" data-act="td-xuat" data-scope="gt:${g.id}">Cập nhật tiến độ (xuất file)</button>${add ? `<button class="btn" data-act="td-nhap">Nhập tiến độ từ file</button><button class="btn" data-act="xl-tpl" data-scope="gt:${g.id}" title="Mẫu cũ: trang Dự án, Gói thầu, Công việc">Mẫu nhập nhanh</button><button class="btn" data-act="quet">Quét thư viện</button><button class="btn" data-act="cv-new">+ Việc ngoài thư viện</button>` : ''}${can('dcHan', g.da) ? `<button class="btn" data-tab="dexuat">Điều chỉnh hạn</button>` : ''}</div></div>
+  const add = can('themCV', g.da, g.id);
+  return `<section class="panel"><div class="panel-h"><h2>${pf === 'all' ? 'Công việc' : FILTERS[pf][0]} <span class="muted">(${cv.length})</span></h2><div class="row" style="flex-wrap:wrap"><button class="btn pri" data-act="td-xuat" data-scope="gt:${g.id}">Cập nhật tiến độ (xuất file)</button>${add ? `<button class="btn" data-act="td-nhap">Nhập tiến độ từ file</button><button class="btn" data-act="xl-tpl" data-scope="gt:${g.id}" title="Mẫu cũ: trang Dự án, Gói thầu, Công việc">Mẫu nhập nhanh</button><button class="btn" data-act="quet">Quét thư viện</button><button class="btn" data-act="cv-new">+ Việc ngoài thư viện</button>` : ''}${can('dcHan', g.da, g.id) ? `<button class="btn" data-tab="dexuat">Điều chỉnh hạn</button>` : ''}</div></div>
   <div class="panel-b" style="padding-bottom:0">${chips(allG, pf, 'data-pf')}</div>
   <div class="tbl-wrap"><table><thead><tr><th>Công việc</th><th>Người phụ trách</th><th>Hạn gốc</th><th>Hạn hiện hành</th><th>Trạng thái</th><th>Hạn</th><th></th></tr></thead><tbody>
   ${cv.map(c => `<tr class="click" data-cv="${c.id}"><td>${c.nhom ? `<div class="muted">${esc(c.nhom)}</div>` : ''}<b>${esc(c.ten)}</b>${c.pb ? `<div class="muted">Đã điều chỉnh ${c.pb} lần</div>` : ''}${(c.notes || []).length ? `<div class="muted">${c.notes.length} ghi chú</div>` : ''}</td><td>${esc(c.nguoi)}</td><td class="date">${d(c.goc)}</td><td class="date">${c.hh !== c.goc ? `<b>${d(c.hh)}</b>` : d(c.hh)}</td><td>${pill(c.tt)}${c.tt === 'Hoàn thành' ? `<div class="muted">ngày ${d(c.xong)}</div>` : ''}</td><td>${hanPill(c)}</td><td>${doneBtn(c)}</td></tr>`).join('') || `<tr><td colspan="7" class="empty">${allG.length ? 'Không có việc nào trong nhóm này.' : 'Chưa có công việc. Bấm Quét thư viện, hoặc Tải mẫu Excel để nhập nhanh cả danh sách.'}</td></tr>`}
@@ -275,7 +275,7 @@ T.congviec = g => {
 T.dexuat = g => {
   const ds = S.deXuat.filter(x => x.gt === g.id).sort((a, b) => b.ngay.localeCompare(a.ngay));
   const mine = S.congViec.filter(c => c.gt === g.id && c.tt !== 'Hoàn thành').sort((a, b) => a.hh.localeCompare(b.hh));
-  const ok = can('dcHan', g.da);
+  const ok = can('dcHan', g.da, g.id);
   return `${ok ? `<section class="panel"><div class="panel-h"><h2>Điều chỉnh hạn chót</h2><span class="muted">Áp dụng ngay, lưu thành một lần điều chỉnh</span></div>
   <div class="panel-b" style="display:flex;flex-direction:column;gap:14px">
     <div class="form"><div class="field"><label for="ly-do">Lý do</label><input id="ly-do" placeholder="Ví dụ: CĐT chấp thuận gia hạn do mưa lớn kéo dài"></div>
@@ -290,10 +290,10 @@ T.dexuat = g => {
   </tbody></table></div></section>`;
 };
 T.taichinh = g => {
-  const rows = ntRows(g.id); const t = tc(g.id); const w = can('ghiTC', g.da), fix = can('suaTC', g.da);
+  const rows = ntRows(g.id); const t = tc(g.id); const w = can('ghiTC', g.da, g.id), fix = can('suaTC', g.da, g.id);
   return `<section class="panel"><div class="panel-h"><h2>Tạm ứng</h2>${w ? `<button class="btn sm" data-act="tu-new">+ Ghi tạm ứng</button>` : ''}</div>
   <div class="tbl-wrap"><table><thead><tr><th>Lần</th><th>Ngày</th><th class="r">Số tiền</th><th>Chứng từ</th><th></th></tr></thead><tbody>
-  ${(g.tamUng || []).map((x, i) => `<tr><td>${x.lan}</td><td class="date">${d(x.ngay)}</td><td class="r num">${vnd(x.tien)}</td><td>${esc(x.ct)} ${fileBtn(x.tep)}</td><td>${fix ? `<button class="btn sm" data-act="tu-edit" data-i="${i}">Sửa</button>` : ''}</td></tr>`).join('') || `<tr><td colspan="5" class="empty">Chưa ghi tạm ứng.</td></tr>`}
+  ${(g.tamUng || []).map((x, i) => `<tr><td>${x.lan || i + 1}</td><td class="date">${d(x.ngay)}</td><td class="r num">${vnd(x.tien)}</td><td>${esc(x.ct)} ${fileBtn(x.tep)}</td><td>${fix ? `<button class="btn sm" data-act="tu-edit" data-i="${i}">Sửa</button>` : ''}</td></tr>`).join('') || `<tr><td colspan="5" class="empty">Chưa ghi tạm ứng.</td></tr>`}
   </tbody></table></div>
   <div class="panel-b" style="border-top:1px solid var(--line)"><span class="muted">Tỷ lệ thu hồi mỗi đợt nghiệm thu: <b>${Math.round((g.tlThuHoi || 0) * 100)}%</b> · Đã thu hồi ${vnd(t.thuHoi)} · Còn lại <b>${vnd(t.tuCon)}</b></span></div></section>
   <section class="panel"><div class="panel-h"><h2>Nghiệm thu và thanh toán</h2>${w ? `<div class="row"><button class="btn sm" data-act="tt-new" ${rows.length ? '' : 'disabled'}>+ Ghi thanh toán</button><button class="btn sm pri" data-act="nt-new">+ Đợt nghiệm thu</button></div>` : ''}</div>
@@ -307,7 +307,7 @@ T.taichinh = g => {
   ${w && !fix ? '<p class="muted">Bạn ghi thêm được các khoản mới. Sửa hoặc xóa khoản đã ghi cần Giám đốc hoặc Trưởng nhóm.</p>' : ''}`;
 };
 T.baohanh = g => {
-  const b = g.bh || { ht: 'Không có' }; const t = tc(g.id); const ok = can('baoHanh', g.da);
+  const b = g.bh || { ht: 'Không có' }; const t = tc(g.id); const ok = can('baoHanh', g.da, g.id);
   return `<section class="panel"><div class="panel-h"><h2>Bảo hành</h2>${ok ? `<button class="btn sm pri" data-act="bh-edit">Cập nhật bảo hành</button>` : ''}</div>
   <div class="panel-b" style="display:flex;flex-direction:column;gap:14px">
     <div class="calc"><span>Hình thức</span><b>${esc(b.ht)}</b><span>Tỷ lệ theo hợp đồng</span><span>${((b.tl || 0) * 100).toLocaleString('vi-VN')}%</span><span>Hết thời gian bảo hành</span><span class="date">${d(b.hhBH)}</span>
@@ -319,7 +319,7 @@ T.baohanh = g => {
 T.quyettoan = g => {
   const t = tc(g.id); const q = g.qt || null; const gtq = q?.gt ?? t.daNT;
   const giu = g.bh?.ht === 'Giữ tiền' ? gtq * (g.bh.tl || 0) : 0; const con = gtq - t.tu - t.daTT;
-  const lap = can('lapQT', g.da) && !q?.chot, chot = can('chotQT', g.da);
+  const lap = can('lapQT', g.da, g.id) && !q?.chot, chot = can('chotQT', g.da, g.id);
   return `<section class="panel"><div class="panel-h"><h2>Quyết toán hợp đồng</h2>${pill(q?.chot ? 'Đã chốt quyết toán' : q ? 'Đang lập quyết toán' : 'Chưa quyết toán', q?.chot ? 'good' : q ? 'warn' : '')}</div>
   <div class="panel-b" style="display:flex;flex-direction:column;gap:14px">
     <div class="calc"><span>Giá trị quyết toán${q ? '' : ' (tạm tính = đã nghiệm thu)'}</span><span class="num">${vnd(gtq)}</span><span>Đã tạm ứng</span><span class="num">−${vnd(t.tu)}</span><span>Đã thanh toán các đợt</span><span class="num">−${vnd(t.daTT)}</span><span class="tot">Còn phải trả nhà thầu</span><span class="num tot">${vnd(con)}</span><span class="muted">trong đó trả ngay khi quyết toán</span><span class="num">${vnd(Math.max(con - giu, 0))}</span><span class="muted">trong đó giữ đến hết bảo hành</span><span class="num">${giu ? vnd(Math.min(giu, Math.max(con, 0))) : '—'}</span>
@@ -330,7 +330,7 @@ T.quyettoan = g => {
   <p class="muted">Giá trị hợp đồng ${vnd(g.gt)} · đã nghiệm thu ${vnd(t.daNT)}. Tiền giữ bảo hành trả khi hết thời gian bảo hành (${d(g.bh?.hhBH)}). ${q && !q.chot ? 'Quyết toán đang lập, Giám đốc hoặc Trưởng nhóm chốt để khóa số liệu.' : ''}</p>`;
 };
 T.bangiao = g => {
-  const ls = S.banGiao.filter(x => x.gt === g.id).sort((a, b) => b.ngay.localeCompare(a.ngay)); const ok = can('themCV', g.da) || can('ghiTC', g.da);
+  const ls = S.banGiao.filter(x => x.gt === g.id).sort((a, b) => b.ngay.localeCompare(a.ngay)); const ok = can('themCV', g.da, g.id) || can('ghiTC', g.da, g.id);
   return `<section class="panel"><div class="panel-h"><h2>Lịch sử bàn giao</h2>${ok ? `<button class="btn sm pri" data-act="bg-new">+ Ghi bàn giao</button>` : ''}</div>
   <div class="tbl-wrap"><table><thead><tr><th>Ngày</th><th>Nội dung</th><th>Bên giao → Bên nhận</th><th>Biên bản</th><th></th></tr></thead><tbody>
   ${ls.map(x => `<tr><td class="date">${d(x.ngay)}</td><td>${esc(x.nd)}</td><td>${esc(x.giao)} → ${esc(x.nhan)}</td><td>${fileBtn(x.tep)}</td><td>${ok ? `<button class="btn sm" data-act="bg-edit" data-id="${x.id}">Sửa</button>` : ''}</td></tr>`).join('') || '<tr><td colspan="5" class="empty">Chưa ghi bàn giao.</td></tr>'}
@@ -382,7 +382,7 @@ V.thuvien = () => {
   const ok = can('thuVien');
   return `<div class="head"><div><h1>Thư viện công việc chuẩn</h1><p class="sub">Dùng khi Quét thư viện trong gói thầu; số ngày dùng để gợi ý hạn</p></div>${ok ? '<button class="btn pri" data-act="tv-new">+ Thêm mẫu</button>' : ''}</div>
   <section class="panel tbl-wrap"><table><thead><tr><th>Công việc</th><th>Nhóm</th><th class="r">Số ngày mặc định</th><th class="r">Đang dùng</th></tr></thead><tbody>
-  ${[...S.thuVien].sort((a, b) => (a.nhom + a.ten).localeCompare(b.nhom + b.ten)).map(m => `<tr class="${ok ? 'click' : ''}" ${ok ? `data-act="tv-edit" data-id="${m.id}"` : ''}><td>${esc(m.ten)}</td><td>${pill(m.nhom, '')}</td><td class="r num">${m.ngay}</td><td class="r num">${S.congViec.filter(c => c.mau === m.id).length}</td></tr>`).join('') || '<tr><td colspan="4" class="empty">Thư viện trống.</td></tr>'}
+  ${[...S.thuVien].sort((a, b) => (a.nhom + a.ten).localeCompare(b.nhom + b.ten)).map(m => `<tr class="${ok ? 'click' : ''}" ${ok ? `data-act="tv-edit" data-id="${m.id}"` : ''}><td>${esc(m.ten)}</td><td>${pill(m.nhom, '')}</td><td class="r num">${m.ngay ?? '—'}</td><td class="r num">${S.congViec.filter(c => c.mau === m.id).length}</td></tr>`).join('') || '<tr><td colspan="4" class="empty">Thư viện trống.</td></tr>'}
   </tbody></table></section>`;
 };
 
@@ -398,7 +398,7 @@ V.bienban = () => {
   <div class="chips">${nh.map(k => `<button class="chip ${k === S.bbNhom ? 'on' : ''}" data-bbn="${esc(k)}">${k === 'all' ? 'Tất cả' : esc(k)} <b>${k === 'all' ? L.length : L.filter(b => b.nhom === k).length}</b></button>`).join('')}</div>
   <div class="bbgrid">${list.map(b => `<div class="bbcard"><div class="row" style="justify-content:space-between"><span class="bbic">${ic('doc')}</span><span class="row" style="gap:4px">${b.builtin ? '' : pill('Của tôi', 'good')}${pill(b.nhom, '')}</span></div>
     <b>${esc(b.ten)}</b><span class="muted">${esc(b.mt || '')}</span>
-    <div class="row" style="margin-top:auto">${can('taoBB') ? `<button class="btn sm pri" data-act="bb-new" data-id="${b.id}">Tạo biên bản</button>` : ''}<button class="btn sm" data-act="bb-dl" data-id="${b.id}">Tải về sửa</button>${ql ? `<button class="btn sm" data-act="bb-menu" data-id="${b.id}">Quản lý</button>` : ''}<span class="muted" style="margin-left:auto;font-size:11.5px">v${b.ver} · ${d(b.ngay)}</span></div></div>`).join('') || '<div class="empty">Chưa có mẫu.</div>'}</div>
+    <div class="row" style="margin-top:auto">${can('taoBB') ? `<button class="btn sm pri" data-act="bb-new" data-id="${b.id}">Tạo biên bản</button>` : ''}<button class="btn sm" data-act="bb-dl" data-id="${b.id}">Tải về sửa</button>${ql ? `<button class="btn sm" data-act="bb-menu" data-id="${b.id}">Quản lý</button>` : ''}<span class="muted" style="margin-left:auto;font-size:11.5px">v${b.ver || 1} · ${d(b.ngay)}</span></div></div>`).join('') || '<div class="empty">Chưa có mẫu.</div>'}</div>
   <div class="note" style="margin-top:12px"><b>Thư viện do bạn quản lý.</b> Đổi tên, xóa, thêm tùy ý. Nạp file Word có tên trùng với mẫu đã có (không phân biệt hoa thường, dấu, gạch dưới) thì phần mềm thay mẫu cũ bằng bản mới và giữ bản cũ trong lịch sử.</div>`;
 };
 

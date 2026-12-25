@@ -1,6 +1,6 @@
 // Báo cáo tiến độ / tài chính: xem trước, xuất Excel (exceljs) và bản in PDF.
 import ExcelJS from 'exceljs';
-import { S, esc, d, days, today, cat, tc, ntById, donVi, ntRows } from './core.js';
+import { S, esc, d, days, today, cat, tc, ntById, donVi, ntRows, daById } from './core.js';
 
 export const RPCOLS = [['nguoi', 'Phụ trách'], ['goc', 'Hạn gốc'], ['hh', 'Hạn hiện hành'], ['xong', 'Ngày hoàn thành'], ['tt', 'Trạng thái'], ['lech', 'Lệch hạn gốc'], ['ghichu', 'Ghi chú']];
 const TTN = { xong: 'Đã xong', quahan: 'Quá hạn', saphan: 'Sắp đến hạn', chuabd: 'Chưa thực hiện', danglam: 'Đang làm' };
@@ -109,7 +109,7 @@ export async function buildXlsx(scope) {
 
 /** Excel tài chính nhanh từ màn Tài chính: mọi gói thầu đang hiện. */
 export async function buildFinanceXlsx() {
-  const save = { ...S.rp }; S.rp.loai = 'taichinh'; S.rp.sel = S.goiThau.map(g => g.id); S.rp.sheet = false;
+  const save = { ...S.rp }; S.rp.loai = 'taichinh'; S.rp.sel = S.goiThau.filter(g => !daById(g.da)?.luuTru).map(g => g.id); S.rp.sheet = false;
   try { return await buildXlsx(rpScope()); } finally { Object.assign(S.rp, save); }
 }
 
